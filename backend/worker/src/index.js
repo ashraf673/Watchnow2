@@ -210,12 +210,11 @@ async function handle(request, env) {
   if (photoListMatch && request.method === "GET") {
     const uid = await ownerUid(request, env);
     if (!uid) return fail("Owner authentication required", 401);
-    const result = await env.DB.prepare("SELECT photo_id AS photoId,device_id AS deviceId,file_name AS fileName,mime_type AS mimeType,byte_size AS byteSize,captured_at AS capturedAt,uploaded_at AS uploadedAt,width,height FROM photos WHERE owner_uid=? AND device_id=? AND status='ready' ORDER BY uploaded_at DESC LIMIT 500").bind(uid,photoListMatch[1]).all();
+    const result = await env.DB.prepare("SELECT photo_id AS photoId,device_id AS deviceId,drive_file_id AS driveFileId,file_name AS fileName,mime_type AS mimeType,byte_size AS byteSize,captured_at AS capturedAt,uploaded_at AS uploadedAt,width,height FROM photos WHERE owner_uid=? AND device_id=? AND status='ready' ORDER BY uploaded_at DESC LIMIT 500").bind(uid,photoListMatch[1]).all();
     const photos = [];
     for (const photo of result.results || []) {
-      const fileRow = await env.DB.prepare("SELECT drive_file_id FROM photos WHERE photo_id=? AND owner_uid=? AND device_id=?").bind(photo.photoId,uid,photoListMatch[1]).first();
-      if (!fileRow?.drive_file_id) continue;
-      const fileCheck = await driveFetch(env, `/files/${encodeURIComponent(fileRow.drive_file_id)}?fields=id,trashed`);
+      if (!photo.driveFileId) continue;
+      const fileCheck = await driveFetch(env, `/files/${encodeURIComponent(photo.driveFileId)}?fields=id,trashed`);
       if (fileCheck.status === 404) {
         await env.DB.prepare("DELETE FROM photos WHERE photo_id=? AND owner_uid=?").bind(photo.photoId,uid).run();
         continue;
@@ -226,6 +225,7 @@ async function handle(request, env) {
         await env.DB.prepare("DELETE FROM photos WHERE photo_id=? AND owner_uid=?").bind(photo.photoId,uid).run();
         continue;
       }
+      delete photo.driveFileId;
       photos.push(photo);
     }
     return json({ photos });
@@ -306,8 +306,15 @@ async function handle(request, env) {
     if (action === "cancel_all") {
       await env.DB.prepare("DELETE FROM pending_photos WHERE owner_uid=? AND device_id=?").bind(uid,deviceId).run();
     } else if (action === "upload_selected") {
-      const marks = ids.map(() => "?").join(",");
-      await env.DB.prepare("DELETE FROM pending_photos WHERE owner_uid=? AND device_id=? AND photo_id NOT IN ("+marks+")").bind(uid,deviceId,...ids).run();
+      const selected = new Set(ids);
+      const discarded = photos.filter(photo => !selected.has(photo.photo_id));
+      for (let i = 0; i < discarded.length; i += 50) {
+        const batch = discarded.slice(i, i + 50).map(photo =>
+          env.DB.prepare("DELETE FROM pending_photos WHERE photo_id=? AND owner_uid=? AND device_id=?")
+            .bind(photo.photo_id,uid,deviceId)
+        );
+        if (batch.length) await env.DB.batch(batch);
+      }
     }
     return json({ok:true,commandId,action,selectedCount:ids.length},201);
   }
