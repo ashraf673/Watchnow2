@@ -402,7 +402,7 @@ async function handle(request, env) {
     return json({ok:failed.length===0,deleted,failed},failed.length?207:200);
   }
 
-  const clearAllMatch = path.match(/^\\/v1\\/devices\\/([A-Za-z0-9_-]+)\\/photos$/);
+  const clearAllMatch = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)\/photos$/);
   if (clearAllMatch && request.method === "DELETE") {
     const uid = await ownerUid(request, env);
     if (!uid) return fail("Owner authentication required",401);
