@@ -360,8 +360,8 @@ async function handle(request, env) {
     const now = Date.now();
     const photoId = session.photo_id || randomToken(18);
     if (session.asset_type === "original") {
-      await env.DB.prepare("UPDATE photos SET original_drive_file_id=?,original_byte_size=?,original_uploaded_at=?,original_pending=0 WHERE photo_id=? AND owner_uid=? AND device_id=?")
-        .bind(file.id,Number(file.size||0),now,photoId,device.owner_uid,device.device_id).run();
+      await env.DB.prepare("UPDATE photos SET original_drive_file_id=?,original_byte_size=?,original_uploaded_at=?,original_file_name=?,original_mime_type=?,original_pending=0 WHERE photo_id=? AND owner_uid=? AND device_id=?")
+        .bind(file.id,Number(file.size||0),now,session.file_name,session.mime_type,photoId,device.owner_uid,device.device_id).run();
     } else {
       await env.DB.prepare("INSERT INTO photos(photo_id,owner_uid,device_id,drive_file_id,file_name,mime_type,byte_size,captured_at,uploaded_at,expires_at,width,height,status,thumbnail_byte_size,original_byte_size,original_pending) VALUES(?,?,?,?,?,?,?,?,?,?,?,?, 'ready',?,?,?)")
         .bind(photoId,device.owner_uid,device.device_id,file.id,file.name,file.mimeType || session.mime_type,Number(file.size||0),Number(input.capturedAt||0)||null,now,Number.MAX_SAFE_INTEGER,Number(file.imageMediaMetadata?.width||0)||null,Number(file.imageMediaMetadata?.height||0)||null,Number(file.size||0),Number(input.originalByteSize||0),Number(input.originalByteSize||0)>0?1:0).run();
@@ -448,7 +448,7 @@ async function handle(request, env) {
     const uid = await ownerUid(request, env);
     if (!uid) return fail("Owner authentication required",401);
     const variant = url.searchParams.get("variant") === "thumbnail" ? "thumbnail" : "best";
-    const sql = variant === "thumbnail" ? "SELECT drive_file_id AS content_file_id,file_name,mime_type FROM photos WHERE photo_id=? AND owner_uid=? AND status='ready'" : "SELECT COALESCE(original_drive_file_id,drive_file_id) AS content_file_id,file_name,mime_type FROM photos WHERE photo_id=? AND owner_uid=? AND status='ready'";
+    const sql = variant === "thumbnail" ? "SELECT drive_file_id AS content_file_id,file_name,mime_type FROM photos WHERE photo_id=? AND owner_uid=? AND status='ready'" : "SELECT COALESCE(original_drive_file_id,drive_file_id) AS content_file_id,CASE WHEN original_drive_file_id IS NOT NULL THEN COALESCE(original_file_name,file_name) ELSE file_name END AS file_name,CASE WHEN original_drive_file_id IS NOT NULL THEN COALESCE(original_mime_type,mime_type) ELSE mime_type END AS mime_type FROM photos WHERE photo_id=? AND owner_uid=? AND status='ready'";
     const photo = await env.DB.prepare(sql).bind(contentMatch[1],uid).first();
     if (!photo) return fail("Photo not found",404);
     const response = await driveFetch(env,"/files/"+encodeURIComponent(photo.content_file_id)+"?alt=media");
