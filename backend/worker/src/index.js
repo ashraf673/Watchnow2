@@ -282,6 +282,14 @@ async function handle(request, env) {
     const commandId = randomToken(18);
     const payload = action === "upload_selected" ? JSON.stringify({ photoIds: ids }) : "{}";
     await env.DB.prepare("INSERT INTO device_commands(command_id,owner_uid,device_id,action,payload_json,created_at,status) VALUES(?,?,?,?,?,?,'pending')").bind(commandId,uid,deviceId,action,payload,Date.now()).run();
+    // Mark originals intentionally discarded by the owner as no longer pending.
+    // Selected originals remain pending until their Drive upload commits.
+    if (action === "cancel_all") {
+      await env.DB.prepare("UPDATE photos SET original_pending=0 WHERE owner_uid=? AND device_id=? AND original_pending=1").bind(uid,deviceId).run();
+    } else if (action === "upload_selected") {
+      const marks = ids.map(() => "?").join(",");
+      await env.DB.prepare("UPDATE photos SET original_pending=0 WHERE owner_uid=? AND device_id=? AND original_pending=1 AND photo_id NOT IN ("+marks+")").bind(uid,deviceId,...ids).run();
+    }
     return json({ ok: true, commandId, action, selectedCount: ids.length }, 201);
   }
 
