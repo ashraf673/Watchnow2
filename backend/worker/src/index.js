@@ -366,9 +366,25 @@ async function handle(request, env) {
       headers:{"content-type":"application/json","x-upload-content-type":"image/jpeg"},
       body:JSON.stringify(metadata)
     });
-    if (!response.ok) return fail("Google Drive could not start compressed-photo upload",502);
-    const sessionUrl = response.headers.get("Location");
-    if (!sessionUrl) return fail("Drive did not return an upload session",502);
+    const driveStatus = response.status;
+    const sessionUrl = response.headers.get("location") || response.headers.get("Location");
+    if (!response.ok || !sessionUrl) {
+      const driveBody = await response.text().catch(() => "");
+      console.error("Drive resumable-session creation failed", {
+        status: driveStatus,
+        hasLocation: Boolean(sessionUrl),
+        contentType: response.headers.get("content-type") || "",
+        body: driveBody.slice(0, 1200)
+      });
+      return json({
+        error: !response.ok
+          ? "Google Drive could not start compressed-photo upload"
+          : "Drive returned success without a resumable upload URL",
+        driveStatus,
+        hasLocation: Boolean(sessionUrl),
+        driveMessage: driveBody.slice(0, 600)
+      }, 502);
+    }
     const sessionId = randomToken(18), now = Date.now();
     await env.DB.prepare("INSERT INTO upload_sessions(session_id,owner_uid,device_id,drive_session_url,file_name,mime_type,created_at,expires_at,photo_id,asset_type) VALUES(?,?,?,?,?,?,?,?,?,?)")
       .bind(sessionId,device.owner_uid,device.device_id,sessionUrl,metadata.name,"image/jpeg",now,now+UPLOAD_SESSION_TTL_MS,photoId || null,assetType).run();
