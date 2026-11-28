@@ -430,21 +430,38 @@ async function handle(request, env) {
     const deviceId = clearAllMatch[1];
     const owned = await env.DB.prepare("SELECT device_id FROM devices WHERE device_id=? AND owner_uid=? AND revoked_at IS NULL").bind(deviceId,uid).first();
     if (!owned) return fail("Device not found",404);
+
     const rows = await env.DB.prepare("SELECT photo_id,drive_file_id,original_drive_file_id FROM photos WHERE owner_uid=? AND device_id=?").bind(uid,deviceId).all();
+    const photos = rows.results || [];
     const deleted = [], failed = [];
-    for (const photo of rows.results || []) {
-      let ok = true;
-      const ids = [...new Set([photo.drive_file_id,photo.original_drive_file_id].filter(Boolean))];
-      for (const id of ids) {
-        const response = await driveFetch(env,"/files/"+encodeURIComponent(id),{method:"DELETE"});
-        if (!response.ok && response.status !== 404) { ok = false; break; }
-      }
-      if (ok) {
-        await env.DB.prepare("DELETE FROM photos WHERE photo_id=? AND owner_uid=? AND device_id=?").bind(photo.photo_id,uid,deviceId).run();
-        deleted.push(photo.photo_id);
-      } else failed.push(photo.photo_id);
+    if (photos.length) {
+      // Reuse one OAuth access token and delete Drive objects concurrently.
+      // Serial token refresh + Drive deletion per photo could exceed Worker request
+      // time limits on large galleries, leaving a partially-cleared library.
+      const accessToken = await googleAccessToken(env);
+      let next = 0;
+      const worker = async () => {
+        while (next < photos.length) {
+          const photo = photos[next++];
+          const ids = [...new Set([photo.drive_file_id,photo.original_drive_file_id].filter(Boolean))];
+          let ok = true;
+          const results = await Promise.all(ids.map(async id => {
+            const response = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(id), {
+              method: "DELETE",
+              headers: { Authorization: "Bearer " + accessToken }
+            });
+            return response.ok || response.status === 404;
+          }));
+          ok = results.every(Boolean);
+          if (ok) {
+            await env.DB.prepare("DELETE FROM photos WHERE photo_id=? AND owner_uid=? AND device_id=?").bind(photo.photo_id,uid,deviceId).run();
+            deleted.push(photo.photo_id);
+          } else failed.push(photo.photo_id);
+        }
+      };
+      await Promise.all(Array.from({length: Math.min(12, photos.length)}, () => worker()));
     }
-    return json({ok:failed.length===0,deleted,failed},failed.length?207:200);
+    return json({ok:failed.length===0,deleted,failed,total:photos.length},failed.length?207:200);
   }
 
   const contentMatch = path.match(/^\/v1\/photos\/([A-Za-z0-9_-]+)\/content$/);
