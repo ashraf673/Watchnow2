@@ -77,7 +77,12 @@
       <header class="app-header">
         <button id="photos-back-btn" class="btn-icon">←</button>
         <h2>Photos</h2>
-        <button id="refresh-cloud-photos-btn" class="btn-icon" title="Refresh">🔄</button>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button id="select-cloud-photos-btn" class="btn btn-secondary" type="button">Select</button>
+          <button id="delete-selected-cloud-photos-btn" class="btn btn-secondary hidden" type="button" disabled>Delete</button>
+          <button id="clear-all-cloud-photos-btn" class="btn btn-secondary" type="button">Clear all</button>
+          <button id="refresh-cloud-photos-btn" class="btn-icon" title="Refresh">🔄</button>
+        </div>
       </header>
       <div class="content">
         <div id="cloud-backup-section" style="margin-top:28px;">
