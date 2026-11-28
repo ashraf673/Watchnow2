@@ -224,6 +224,23 @@ async function handle(request, env) {
         await env.DB.prepare("DELETE FROM photos WHERE photo_id=? AND owner_uid=?").bind(photo.photoId,uid).run();
         continue;
       }
+      if (photo.originalDriveFileId) {
+        const originalCheck = await driveFetch(env, `/files/${encodeURIComponent(photo.originalDriveFileId)}?fields=id,trashed`);
+        if (originalCheck.status === 404) {
+          await env.DB.prepare("UPDATE photos SET original_drive_file_id=NULL,original_byte_size=0,original_uploaded_at=NULL WHERE photo_id=? AND owner_uid=?").bind(photo.photoId,uid).run();
+          photo.hasOriginal = 0;
+          photo.originalByteSize = 0;
+        } else if (!originalCheck.ok) {
+          return fail("Could not verify Google Drive original files",502);
+        } else {
+          const originalFile = await originalCheck.json();
+          if (originalFile.trashed) {
+            await env.DB.prepare("UPDATE photos SET original_drive_file_id=NULL,original_byte_size=0,original_uploaded_at=NULL WHERE photo_id=? AND owner_uid=?").bind(photo.photoId,uid).run();
+            photo.hasOriginal = 0;
+            photo.originalByteSize = 0;
+          }
+        }
+      }
       delete photo.driveFileId;
       delete photo.originalDriveFileId;
       photos.push(photo);
