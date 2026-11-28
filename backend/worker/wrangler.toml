@@ -5,7 +5,8 @@ compatibility_date = "2026-11-12"
 [[d1_databases]]
 binding = "DB"
 database_name = "partypark-db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "e67cd149-336b-4f50-90dd-f1265bfa1d3f"
+  migrations_dir = "migrations"
 
 [triggers]
 crons = ["17 2 * * *"]
