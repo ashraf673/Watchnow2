@@ -210,7 +210,7 @@ async function handle(request, env) {
   if (photoListMatch && request.method === "GET") {
     const uid = await ownerUid(request, env);
     if (!uid) return fail("Owner authentication required", 401);
-    const result = await env.DB.prepare("SELECT photo_id AS photoId,device_id AS deviceId,drive_file_id AS driveFileId,file_name AS fileName,mime_type AS mimeType,byte_size AS byteSize,captured_at AS capturedAt,uploaded_at AS uploadedAt,width,height FROM photos WHERE owner_uid=? AND device_id=? AND status='ready' ORDER BY uploaded_at DESC LIMIT 500").bind(uid,photoListMatch[1]).all();
+    const result = await env.DB.prepare("SELECT photo_id AS photoId,device_id AS deviceId,drive_file_id AS driveFileId,file_name AS fileName,mime_type AS mimeType,byte_size AS byteSize,captured_at AS capturedAt,uploaded_at AS uploadedAt,width,height FROM photos WHERE owner_uid=? AND device_id=? AND status='ready' ORDER BY COALESCE(captured_at,uploaded_at) DESC,uploaded_at DESC LIMIT 500").bind(uid,photoListMatch[1]).all();
     const photos = [];
     for (const photo of result.results || []) {
       if (!photo.driveFileId) continue;
