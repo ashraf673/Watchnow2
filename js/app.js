@@ -29,8 +29,6 @@ const noStream = document.getElementById('no-stream');
 const viewerTitle = document.getElementById('viewer-title');
 const detailsTitle = document.getElementById('details-title');
 const deviceStatusInfo = document.getElementById('device-status-info');
-const mediaGrid = document.getElementById('media-grid');
-const mediaLoadControls = document.getElementById('media-load-controls');
 const cloudBackupGrid = document.getElementById('cloud-backup-grid');
 const cloudBackupStatus = document.getElementById('cloud-backup-status');
 const loadCloudBackupsBtn = document.getElementById('load-cloud-backups-btn');
@@ -47,8 +45,6 @@ let pendingSenderCandidates = [];
 let cameraEnabled = true;
 let offerListener = null;
 let senderCandidatesListener = null;
-let currentMediaTab = 'image';
-let mediaItems = [];
 
 function showStatus(msg) {
   const existing = document.getElementById('status-msg');
@@ -435,35 +431,11 @@ document.getElementById('open-files-btn').addEventListener('click', () => {
   showStatus('File Manager coming soon');
 });
 
-document.getElementById('scan-media-btn').addEventListener('click', async () => {
-  const button = document.getElementById('scan-media-btn');
-  button.disabled = true;
-  const sent = await sendCommand('scan_media');
-  if (sent) showStatus('Scan command sent. Waiting for sender...');
-  button.disabled = false;
-});
-
-document.getElementById('tab-photos').addEventListener('click', () => {
-  currentMediaTab = 'image';
-  renderMediaGrid();
-});
-
-document.getElementById('tab-videos').addEventListener('click', () => {
-  currentMediaTab = 'video';
-  renderMediaGrid();
-});
-
 function openPhotos() {
   showScreen('photos');
-  loadMedia();
-  updateLoadControls();
   cloudBackupGrid.innerHTML = '';
-  cloudBackupStatus.textContent = 'Photos backed up to Cloudflare and Google Drive appear here.';
-}
-
-function updateLoadControls() {
-  // Scanning transfers only small thumbnails; it does not download original media.
-  mediaLoadControls.innerHTML = '<p style="color:#94a3b8;font-size:12px;">Firebase media · thumbnails only</p>';
+  cloudBackupStatus.textContent = 'Photos and thumbnails stored in Google Drive appear here.';
+  loadCloudBackups();
 }
 
 
@@ -475,6 +447,207 @@ function clearCloudPhotoUrls() {
   cloudPhotoObjectUrls = [];
 }
 
+
+async function renderOriginalDecisionPanel(token) {
+  const old = document.getElementById('original-decision-panel');
+  if (old) old.remove();
+  if (!currentDeviceId) return;
+
+  // Render the controls immediately; queue data fills in when the API responds.
+  const panel = document.createElement('section');
+  panel.id = 'original-decision-panel';
+  panel.style.cssText = 'margin:12px 0;padding:16px;border:1px solid #475569;border-radius:12px;background:#1e293b;color:#e2e8f0;';
+  const heading = document.createElement('h3');
+  heading.textContent = 'Original upload controls';
+  heading.style.cssText = 'margin:0 0 6px;font-size:16px;';
+  const summary = document.createElement('p');
+  summary.textContent = 'Checking pending original uploads…';
+  summary.style.cssText = 'font-size:13px;margin:0 0 12px;';
+  const actions = document.createElement('div');
+  actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+  panel.append(heading, summary, actions);
+  cloudBackupStatus.insertAdjacentElement('afterend', panel);
+
+  let data = { totalBytes: 0, thresholdBytes: 104857600, photos: [] };
+  let queueAvailable = false;
+  try {
+    const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/pending-originals`, {
+      headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
+    });
+    if (!response.ok) throw new Error(`Pending queue request failed (${response.status})`);
+    data = await response.json();
+    queueAvailable = true;
+  } catch (error) {
+    console.error('Could not load pending original queue:', error);
+    summary.textContent = 'Pending queue status is unavailable. Controls are disabled until it can be checked.';
+  }
+
+  const photos = Array.isArray(data.photos) ? data.photos : [];
+  const thresholdBytes = Number(data.thresholdBytes) || 104857600;
+  const totalBytes = Number(data.totalBytes) || 0;
+  const thresholdReached = queueAvailable && totalBytes >= thresholdBytes;
+  if (queueAvailable) {
+    summary.textContent = `${formatSize(totalBytes)} pending across ${photos.length} photos. ` +
+      (thresholdReached
+        ? '100 MB reached — choose which originals Partypark should upload.'
+        : 'Below 100 MB — Partypark uploads originals automatically. Controls activate at 100 MB.');
+  }
+
+  const sendDecision = async (action, photoIds) => {
+    const res = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/original-decisions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, photoIds })
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(result.error || 'Could not save upload decision');
+    showStatus('Decision saved. Partypark will apply it when it reaches the backend.');
+    await renderOriginalDecisionPanel(token);
+  };
+
+  const makeButton = (label, color, callback) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.disabled = !thresholdReached;
+    b.style.cssText = `padding:10px 12px;border:0;border-radius:8px;background:${thresholdReached ? color : '#64748b'};color:white;font-weight:600;opacity:${thresholdReached ? '1' : '0.55'};cursor:${thresholdReached ? 'pointer' : 'not-allowed'};`;
+    b.addEventListener('click', async () => {
+      if (!thresholdReached) return;
+      b.disabled = true;
+      try { await callback(); }
+      catch (e) { showStatus(e.message); }
+      finally { b.disabled = !thresholdReached; }
+    });
+    return b;
+  };
+
+  actions.append(
+    makeButton('Upload Everything', '#b91c1c', () => sendDecision('upload_all')),
+    makeButton('Cancel', '#7f1d1d', () => {
+      if (confirm('Discard all pending private originals? Cloud thumbnails will remain.')) {
+        return sendDecision('cancel_all');
+      }
+    }),
+    makeButton('Custom Upload', '#991b1b', () => {
+      const existing = panel.querySelector('.custom-original-selection');
+      if (existing) existing.remove();
+      const custom = document.createElement('div');
+      custom.className = 'custom-original-selection';
+      custom.style.cssText = 'margin-top:14px;max-height:300px;overflow:auto;';
+      const chosen = new Set();
+      const total = document.createElement('p');
+      total.textContent = 'Selected: 0 B';
+      const list = document.createElement('div');
+      photos.forEach(photo => {
+        const row = document.createElement('label');
+        row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid #475569;font-size:12px;';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = photo.photoId;
+        cb.addEventListener('change', () => {
+          if (cb.checked) chosen.add(photo.photoId); else chosen.delete(photo.photoId);
+          const bytes = photos.filter(p => chosen.has(p.photoId))
+            .reduce((n, p) => n + Number(p.originalByteSize || 0), 0);
+          total.textContent = `Selected: ${formatSize(bytes)} (${chosen.size} photos)`;
+        });
+        const name = document.createElement('span');
+        name.textContent = photo.fileName || 'Photo';
+        const size = document.createElement('small');
+        size.textContent = formatSize(photo.originalByteSize || 0);
+        size.style.marginLeft = 'auto';
+        row.append(cb, name, size);
+        list.append(row);
+      });
+      const submit = document.createElement('button');
+      submit.type = 'button';
+      submit.textContent = 'Upload selected';
+      submit.style.cssText = 'margin-top:10px;padding:9px 12px;border:0;border-radius:8px;background:#dc2626;color:white;font-weight:600;';
+      submit.addEventListener('click', async () => {
+        if (!chosen.size) return showStatus('Select at least one photo');
+        submit.disabled = true;
+        try { await sendDecision('upload_selected', [...chosen]); }
+        catch (e) { showStatus(e.message); submit.disabled = false; }
+      });
+      custom.append(total, list, submit);
+      panel.append(custom);
+    })
+  );
+}
+
+let cloudPhotosSelectionMode = false;
+let selectedCloudPhotoIds = new Set();
+let cloudPhotoCards = [];
+
+function updateCloudSelectionControls() {
+  const selectBtn = document.getElementById('select-cloud-photos-btn');
+  const deleteBtn = document.getElementById('delete-selected-cloud-photos-btn');
+  const clearBtn = document.getElementById('clear-all-cloud-photos-btn');
+  if (!selectBtn || !deleteBtn || !clearBtn) return;
+  selectBtn.textContent = cloudPhotosSelectionMode ? 'Done' : 'Select';
+  deleteBtn.classList.toggle('hidden', selectedCloudPhotoIds.size === 0);
+  deleteBtn.disabled = selectedCloudPhotoIds.size === 0;
+  clearBtn.disabled = cloudPhotoCards.length === 0;
+  cloudPhotoCards.forEach(({ photo, card, selectionMark }) => {
+    const selected = selectedCloudPhotoIds.has(photo.photoId);
+    selectionMark.textContent = selected ? '✓' : '';
+    selectionMark.style.display = cloudPhotosSelectionMode ? 'grid' : 'none';
+    card.style.outline = selected ? '2px solid #60a5fa' : 'none';
+  });
+}
+
+function toggleCloudPhotoSelection(photoId) {
+  if (selectedCloudPhotoIds.has(photoId)) selectedCloudPhotoIds.delete(photoId);
+  else selectedCloudPhotoIds.add(photoId);
+  updateCloudSelectionControls();
+}
+
+async function deleteSelectedCloudPhotos() {
+  if (!selectedCloudPhotoIds.size || !currentDeviceId) return;
+  const ids = [...selectedCloudPhotoIds];
+  if (!confirm(`Permanently delete ${ids.length} selected photo(s), including originals and thumbnails, from Google Drive?`)) return;
+  const user = auth.currentUser;
+  if (!user) return showStatus('Please sign in again to delete cloud photos.');
+  const token = await user.getIdToken();
+  const response = await fetch(`${PARTY_PARK_API}/v1/photos/bulk-delete`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: currentDeviceId, photoIds: ids })
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok && response.status !== 207) throw new Error(result.error || 'Could not delete selected photos');
+  selectedCloudPhotoIds.clear();
+  showStatus(`Deleted ${(result.deleted || []).length} photo(s) from Google Drive.` + (result.failed?.length ? ` ${result.failed.length} failed.` : ''));
+  await loadCloudBackups();
+}
+
+async function clearAllCloudPhotos() {
+  if (!currentDeviceId || !cloudPhotoCards.length) return;
+  if (!confirm('Permanently delete ALL cloud photos for this device, including thumbnails and originals, from Google Drive? This cannot be undone.')) return;
+  const user = auth.currentUser;
+  if (!user) return showStatus('Please sign in again to clear cloud photos.');
+  const token = await user.getIdToken();
+  const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/photos`, {
+    method: 'DELETE', headers: { Authorization: `Bearer ${token}` }
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok && response.status !== 207) throw new Error(result.error || 'Could not clear cloud photos');
+  selectedCloudPhotoIds.clear();
+  showStatus(`Cleared ${(result.deleted || []).length} photo(s) from Google Drive.` + (result.failed?.length ? ` ${result.failed.length} failed.` : ''));
+  await loadCloudBackups();
+}
+
+document.getElementById('select-cloud-photos-btn').addEventListener('click', () => {
+  cloudPhotosSelectionMode = !cloudPhotosSelectionMode;
+  if (!cloudPhotosSelectionMode) selectedCloudPhotoIds.clear();
+  updateCloudSelectionControls();
+});
+document.getElementById('delete-selected-cloud-photos-btn').addEventListener('click', () => {
+  deleteSelectedCloudPhotos().catch(error => showStatus(error.message));
+});
+document.getElementById('clear-all-cloud-photos-btn').addEventListener('click', () => {
+  clearAllCloudPhotos().catch(error => showStatus(error.message));
+});
+
 async function loadCloudBackups() {
   if (!currentDeviceId) {
     cloudBackupStatus.textContent = 'Select a device first.';
@@ -482,70 +655,113 @@ async function loadCloudBackups() {
   }
   const signedInUser = auth.currentUser;
   if (!signedInUser) {
-    cloudBackupStatus.textContent = 'Please sign in with Google to view Cloud Backups. Activation-code-only login cannot authorize this gallery.';
+    cloudBackupStatus.textContent = 'Please sign in with Google to view Cloud Backups.';
     return;
   }
 
   loadCloudBackupsBtn.disabled = true;
   cloudBackupGrid.innerHTML = '';
   clearCloudPhotoUrls();
-  cloudBackupStatus.textContent = 'Authenticating and loading backup list…';
+  selectedCloudPhotoIds.clear();
+  cloudPhotoCards = [];
+  updateCloudSelectionControls();
+  cloudBackupStatus.textContent = 'Loading Google Drive backups…';
   try {
     const token = await signedInUser.getIdToken();
     const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/photos`, {
-      headers: { Authorization: `Bearer ${token}` },
-      cache: 'no-store'
+      headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `Cloud API error (${response.status})`);
     const photos = Array.isArray(data.photos) ? data.photos : [];
+    await renderOriginalDecisionPanel(token);
     if (!photos.length) {
-      cloudBackupStatus.textContent = 'No Cloudflare backups found for this device yet.';
+      cloudBackupStatus.textContent = 'No Google Drive backups found for this device yet.';
+      updateCloudSelectionControls();
       return;
     }
-    cloudBackupStatus.textContent = `${photos.length} cloud photo(s). Tap a photo to load its thumbnail.`;
-    photos.forEach(photo => {
+    cloudBackupStatus.textContent = `${photos.length} cloud photo(s). Thumbnails load automatically; tap a photo for its best available quality.`;
+
+    const cards = photos.map(photo => {
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'media-item';
-      card.style.cssText = 'position:relative;aspect-ratio:1;background:#1e293b;border:0;border-radius:8px;overflow:hidden;color:#e2e8f0;padding:8px;cursor:pointer;';
+      card.style.cssText = 'position:relative;aspect-ratio:1;background:#1e293b;border:0;border-radius:8px;overflow:hidden;color:#e2e8f0;padding:0;cursor:pointer;';
+      const img = document.createElement('img');
+      img.alt = photo.fileName || 'Cloud backup';
+      img.loading = 'lazy';
+      img.style.cssText = 'width:100%;height:100%;object-fit:cover;';
+      const sizeBadge = document.createElement('span');
+      const hasOriginal = Number(photo.hasOriginal) === 1 || photo.hasOriginal === true;
+      sizeBadge.textContent = hasOriginal
+        ? 'Original · ' + formatSize(Number(photo.originalByteSize || 0))
+        : 'Thumbnail · ' + formatSize(Number(photo.byteSize || 0));
+      sizeBadge.style.cssText = 'position:absolute;top:6px;left:6px;z-index:2;padding:3px 6px;border-radius:5px;background:rgba(15,23,42,.88);color:#fff;font-size:10px;pointer-events:none;';
       const label = document.createElement('span');
-      label.textContent = photo.fileName || 'Backed-up photo';
-      label.style.cssText = 'font-size:11px;overflow-wrap:anywhere;';
-      card.appendChild(label);
+      label.textContent = 'Loading thumbnail…';
+      label.style.cssText = 'position:absolute;left:4px;right:4px;top:40%;font-size:11px;overflow-wrap:anywhere;';
+      const selectionMark = document.createElement('span');
+      selectionMark.textContent = '';
+      selectionMark.style.cssText = 'display:none;position:absolute;top:6px;right:6px;z-index:3;width:24px;height:24px;border-radius:50%;background:#2563eb;color:white;place-items:center;font-weight:700;pointer-events:none;';
       const date = document.createElement('small');
       date.textContent = photo.capturedAt ? new Date(photo.capturedAt).toLocaleString() : '';
-      date.style.cssText = 'position:absolute;bottom:5px;left:5px;right:5px;font-size:9px;color:#cbd5e1;';
-      card.appendChild(date);
+      date.style.cssText = 'position:absolute;bottom:5px;left:5px;right:5px;font-size:9px;color:#fff;text-shadow:0 1px 3px #000;pointer-events:none;';
+      card.append(img, sizeBadge, label, selectionMark, date);
       card.addEventListener('click', async () => {
-        card.disabled = true;
-        label.textContent = 'Loading…';
+        if (cloudPhotosSelectionMode) {
+          toggleCloudPhotoSelection(photo.photoId);
+          return;
+        }
+        if (card.dataset.fullLoading === '1') return;
+        card.dataset.fullLoading = '1';
         try {
-          const imageResponse = await fetch(`${PARTY_PARK_API}/v1/photos/${encodeURIComponent(photo.photoId)}/content`, {
-            headers: { Authorization: `Bearer ${token}` },
-            cache: 'no-store'
+          const fullResponse = await fetch(`${PARTY_PARK_API}/v1/photos/${encodeURIComponent(photo.photoId)}/content?variant=best`, {
+            headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
           });
-          if (!imageResponse.ok) {
-            const err = await imageResponse.json().catch(() => ({}));
-            throw new Error(err.error || `Photo request failed (${imageResponse.status})`);
-          }
-          const blob = await imageResponse.blob();
+          if (!fullResponse.ok) throw new Error(`Photo request failed (${fullResponse.status})`);
+          const blob = await fullResponse.blob();
           if (!blob.size) throw new Error('The server returned an empty image');
-          const objectUrl = URL.createObjectURL(blob);
-          cloudPhotoObjectUrls.push(objectUrl);
-          const img = document.createElement('img');
-          img.src = objectUrl;
-          img.alt = photo.fileName || 'Cloud backup';
-          img.style.cssText = 'width:100%;height:100%;object-fit:cover;';
-          card.replaceChildren(img);
+          const url = URL.createObjectURL(blob);
+          cloudPhotoObjectUrls.push(url);
+          img.src = url;
+          label.remove();
+          sizeBadge.textContent = (hasOriginal ? 'Original · ' + formatSize(Number(photo.originalByteSize || 0)) : 'Thumbnail · ' + formatSize(Number(photo.byteSize || 0)));
           card.title = photo.fileName || 'Cloud backup';
         } catch (error) {
-          label.textContent = error.message || 'Could not load photo';
-          card.disabled = false;
+          showStatus(error.message || 'Could not load photo');
+        } finally {
+          delete card.dataset.fullLoading;
         }
       });
       cloudBackupGrid.appendChild(card);
+      cloudPhotoCards.push({ photo, card, selectionMark });
+      return { photo, img, label };
     });
+    updateCloudSelectionControls();
+
+    let nextIndex = 0;
+    const loadWorker = async () => {
+      while (nextIndex < cards.length) {
+        const index = nextIndex++;
+        const { photo, img, label } = cards[index];
+        try {
+          const thumbResponse = await fetch(`${PARTY_PARK_API}/v1/photos/${encodeURIComponent(photo.photoId)}/content?variant=thumbnail`, {
+            headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
+          });
+          if (!thumbResponse.ok) throw new Error(`HTTP ${thumbResponse.status}`);
+          const blob = await thumbResponse.blob();
+          if (!blob.size) throw new Error('Empty thumbnail');
+          const url = URL.createObjectURL(blob);
+          cloudPhotoObjectUrls.push(url);
+          img.src = url;
+          label.remove();
+        } catch (error) {
+          label.textContent = 'Thumbnail unavailable';
+          console.warn('Thumbnail load failed for', photo.photoId, error);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, cards.length) }, loadWorker));
   } catch (error) {
     console.error('Cloud backup load failed:', error);
     cloudBackupStatus.textContent = error.message || 'Could not load Cloud Backups.';
@@ -555,86 +771,9 @@ async function loadCloudBackups() {
 }
 
 loadCloudBackupsBtn.addEventListener('click', loadCloudBackups);
+document.getElementById('refresh-cloud-photos-btn').addEventListener('click', loadCloudBackups);
 
-let mediaListener = null;
-let mediaRef = null;
-let scanStatusRef = null;
-let scanStatusListener = null;
-function loadMedia() {
-  if (!currentUid || !currentDeviceId) return;
-  if (mediaRef && mediaListener) mediaRef.off('value', mediaListener);
-  if (scanStatusRef && scanStatusListener) scanStatusRef.off('value', scanStatusListener);
-  mediaRef = database.ref(`users/${currentUid}/devices/${currentDeviceId}/media`);
-  scanStatusRef = database.ref(`users/${currentUid}/devices/${currentDeviceId}/mediaScan`);
-  scanStatusListener = scanStatusRef.on('value', snap => {
-    const status = snap.val();
-    if (!status) return;
-    if (status.status === 'scanning') showStatus('Sender is scanning media…');
-    if (status.status === 'complete') showStatus(`Scan complete: ${status.uploaded || 0} thumbnails uploaded, ${status.failed || 0} failed`);
-  });
-  mediaListener = mediaRef.on('value', (snap) => {
-    mediaItems = [];
-    snap.forEach(child => {
-      mediaItems.push({ id: child.key, ...child.val() });
-    });
-    mediaItems.sort((a, b) => (b.date || 0) - (a.date || 0));
-    renderMediaGrid();
-  });
-}
 
-function renderMediaGrid() {
-  mediaGrid.innerHTML = '';
-  const filtered = mediaItems.filter(m => m.type === currentMediaTab);
-
-  if (filtered.length === 0) {
-    mediaGrid.innerHTML = '<p style="text-align:center;color:#94a3b8;padding:40px;">No media yet. Tap scan to load.</p>';
-    return;
-  }
-
-  const isWifi = currentDeviceData?.networkType === 'wifi';
-
-  filtered.forEach(item => {
-    const div = document.createElement('div');
-    div.className = 'media-item';
-    div.style.cssText = 'position:relative;aspect-ratio:1;background:#1e293b;border-radius:8px;overflow:hidden;cursor:pointer;';
-
-    if (item.thumbnail) {
-      const image = document.createElement('img');
-      image.src = item.thumbnail;
-      image.alt = item.name || 'Media thumbnail';
-      image.loading = 'lazy';
-      image.style.cssText = 'width:100%;height:100%;object-fit:cover;';
-      image.onerror = () => {
-        image.remove();
-        const fallback = document.createElement('div');
-        fallback.textContent = 'Preview unavailable';
-        fallback.style.cssText = 'display:flex;align-items:center;justify-content:center;height:100%;color:#94a3b8;font-size:12px;text-align:center;';
-        div.prepend(fallback);
-      };
-      div.appendChild(image);
-    } else {
-      const fallback = document.createElement('div');
-      fallback.textContent = item.name || 'Thumbnail pending';
-      fallback.style.cssText = 'display:flex;align-items:center;justify-content:center;height:100%;color:#94a3b8;font-size:12px;text-align:center;';
-      div.appendChild(fallback);
-    }
-
-    const sizeLabel = document.createElement('div');
-    sizeLabel.style.cssText = 'position:absolute;bottom:4px;right:4px;background:rgba(0,0,0,0.7);color:white;font-size:10px;padding:2px 4px;border-radius:4px;';
-    sizeLabel.textContent = formatSize(item.size);
-    div.appendChild(sizeLabel);
-
-    if (item.type === 'video') {
-      const durLabel = document.createElement('div');
-      durLabel.style.cssText = 'position:absolute;bottom:4px;left:4px;background:rgba(0,0,0,0.7);color:white;font-size:10px;padding:2px 4px;border-radius:4px;';
-      durLabel.textContent = formatDuration(item.duration);
-      div.appendChild(durLabel);
-    }
-
-    div.addEventListener('click', () => showMediaOptions(item));
-    mediaGrid.appendChild(div);
-  });
-}
 
 function showMediaOptions(item) {
   const isMobile = currentDeviceData?.networkType === 'mobile';
