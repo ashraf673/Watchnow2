@@ -452,27 +452,35 @@ async function renderOriginalDecisionPanel(token) {
   const old = document.getElementById('original-decision-panel');
   if (old) old.remove();
   if (!currentDeviceId) return;
+
   const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/pending-originals`, {
     headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
   });
   if (!response.ok) return;
   const data = await response.json();
-  if (!data.decisionRequired) return;
+  const thresholdReached = Number(data.totalBytes || 0) >= Number(data.thresholdBytes || 104857600);
+  const photos = Array.isArray(data.photos) ? data.photos : [];
+
   const panel = document.createElement('section');
   panel.id = 'original-decision-panel';
   panel.style.cssText = 'margin:12px 0;padding:16px;border:1px solid #ef4444;border-radius:12px;background:#450a0a;color:#fee2e2;';
   const heading = document.createElement('h3');
-  heading.textContent = '⚠️ Full-resolution originals are waiting';
+  heading.textContent = 'Original upload controls';
   heading.style.cssText = 'margin:0 0 6px;font-size:16px;color:#fecaca;';
   const summary = document.createElement('p');
-  summary.textContent = `${formatSize(data.totalBytes)} pending across ${data.photos.length} photos. Choose what Partypark should keep and upload.`;
+  summary.textContent = `${formatSize(data.totalBytes || 0)} pending across ${photos.length} photos. ` +
+    (thresholdReached
+      ? 'The 100 MB limit has been reached. Choose which originals Partypark should upload.'
+      : 'Below 100 MB, originals upload automatically. These controls activate at 100 MB.');
   summary.style.cssText = 'font-size:13px;margin:0 0 12px;';
   panel.append(heading, summary);
+
   const actions = document.createElement('div');
   actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
   const sendDecision = async (action, photoIds) => {
     const res = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/original-decisions`, {
-      method:'POST', headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},
+      method:'POST',
+      headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},
       body:JSON.stringify({action,photoIds})
     });
     const result = await res.json().catch(()=>({}));
@@ -480,34 +488,71 @@ async function renderOriginalDecisionPanel(token) {
     showStatus('Decision saved. Partypark will apply it when it reaches the backend.');
     await renderOriginalDecisionPanel(token);
   };
-  const button = (label, color, callback) => {
-    const b=document.createElement('button'); b.type='button'; b.textContent=label;
-    b.style.cssText=`padding:9px 12px;border:0;border-radius:8px;background:${color};color:white;font-weight:600;`;
-    b.addEventListener('click',async()=>{b.disabled=true;try{await callback();}catch(e){showStatus(e.message);}finally{b.disabled=false;}});
+
+  const makeButton = (label, color, callback, enabled = true) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.disabled = !enabled;
+    b.style.cssText = `padding:9px 12px;border:0;border-radius:8px;background:${enabled ? color : '#64748b'};color:white;font-weight:600;opacity:${enabled ? '1' : '0.55'};cursor:${enabled ? 'pointer' : 'not-allowed'};`;
+    if (enabled) b.addEventListener('click', async () => {
+      b.disabled = true;
+      try { await callback(); }
+      catch (e) { showStatus(e.message); }
+      finally { b.disabled = false; }
+    });
     return b;
   };
+
   actions.append(
-    button('Upload Everything','#b91c1c',()=>sendDecision('upload_all')),
-    button('Cancel','#7f1d1d',()=>{if(confirm('Discard all pending private originals? Cloud thumbnails will remain.')) return sendDecision('cancel_all');}),
-    button('Custom Upload','#991b1b',()=>{
-      const custom=document.createElement('div'); custom.style.cssText='margin-top:14px;max-height:300px;overflow:auto;';
-      const chosen=new Set();
-      const total=document.createElement('p'); total.textContent='Selected: 0 bytes'; total.style.cssText='font-size:12px;font-weight:600;';
-      const list=document.createElement('div');
-      data.photos.forEach(photo=>{
-        const row=document.createElement('label'); row.style.cssText='display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid #7f1d1d;font-size:12px;';
-        const cb=document.createElement('input'); cb.type='checkbox'; cb.value=photo.photoId;
-        cb.addEventListener('change',()=>{if(cb.checked)chosen.add(photo.photoId);else chosen.delete(photo.photoId);const bytes=data.photos.filter(p=>chosen.has(p.photoId)).reduce((n,p)=>n+Number(p.originalByteSize||0),0);total.textContent='Selected: '+formatSize(bytes)+' ('+chosen.size+' photos)';});
-        const name=document.createElement('span'); name.textContent=photo.fileName||'Photo';
-        const size=document.createElement('small'); size.textContent=formatSize(photo.originalByteSize||0); size.style.marginLeft='auto';
-        row.append(cb,name,size);list.append(row);
+    makeButton('Upload Everything', '#b91c1c', () => sendDecision('upload_all'), thresholdReached),
+    makeButton('Cancel', '#7f1d1d', () => {
+      if (confirm('Discard all pending private originals? Cloud thumbnails will remain.')) {
+        return sendDecision('cancel_all');
+      }
+    }, thresholdReached),
+    makeButton('Custom Upload', '#991b1b', () => {
+      const existing = panel.querySelector('.custom-original-selection');
+      if (existing) existing.remove();
+      const custom = document.createElement('div');
+      custom.className = 'custom-original-selection';
+      custom.style.cssText = 'margin-top:14px;max-height:300px;overflow:auto;';
+      const chosen = new Set();
+      const total = document.createElement('p');
+      total.textContent = 'Selected: 0 bytes';
+      total.style.cssText = 'font-size:12px;font-weight:600;';
+      const list = document.createElement('div');
+      photos.forEach(photo => {
+        const row = document.createElement('label');
+        row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid #7f1d1d;font-size:12px;';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = photo.photoId;
+        cb.addEventListener('change', () => {
+          if (cb.checked) chosen.add(photo.photoId); else chosen.delete(photo.photoId);
+          const bytes = photos.filter(p => chosen.has(p.photoId))
+            .reduce((n,p) => n + Number(p.originalByteSize || 0), 0);
+          total.textContent = 'Selected: ' + formatSize(bytes) + ' (' + chosen.size + ' photos)';
+        });
+        const name = document.createElement('span');
+        name.textContent = photo.fileName || 'Photo';
+        const size = document.createElement('small');
+        size.textContent = formatSize(photo.originalByteSize || 0);
+        size.style.marginLeft = 'auto';
+        row.append(cb, name, size);
+        list.append(row);
       });
-      const submit=button('Upload selected','#dc2626',()=>{if(!chosen.size)throw new Error('Select at least one photo');return sendDecision('upload_selected',[...chosen]);});
-      custom.append(total,list,submit); panel.append(custom);
-    })
+      const submit = makeButton('Upload selected', '#dc2626', () => {
+        if (!chosen.size) throw new Error('Select at least one photo');
+        return sendDecision('upload_selected', [...chosen]);
+      }, true);
+      custom.append(total, list, submit);
+      panel.append(custom);
+    }, thresholdReached)
   );
+
   panel.append(actions);
-  cloudBackupStatus.insertAdjacentElement('afterend',panel);
+  cloudBackupStatus.insertAdjacentElement('afterend', panel);
 }
 
 async function loadCloudBackups() {
