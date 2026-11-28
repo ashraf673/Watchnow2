@@ -84,7 +84,9 @@ async function googleAccessToken(env) {
 }
 async function driveFetch(env, path, options = {}) {
   const accessToken = await googleAccessToken(env);
-  return fetch("https://www.googleapis.com/drive/v3" + path, {
+  // Google Drive resumable uploads use the /upload/drive/v3 endpoint.
+  const baseUrl = path.startsWith("/upload/") ? "https://www.googleapis.com" : "https://www.googleapis.com/drive/v3";
+  return fetch(baseUrl + path, {
     ...options, headers: { ...(options.headers || {}), Authorization: "Bearer " + accessToken }
   });
 }
@@ -328,7 +330,7 @@ async function handle(request, env) {
     }
     const folderId = await ensureDeviceFolder(env, device);
     const metadata = { name: input.fileName.replace(/[\\/]/g,"_"), mimeType, parents: [folderId], appProperties: { partyparkDeviceId: device.device_id, partyparkPhotoId: photoId, partyparkAssetType: assetType } };
-    const response = await driveFetch(env, "/files?uploadType=resumable&fields=id,name,mimeType,size,createdTime", {
+    const response = await driveFetch(env, "/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size,createdTime", {
       method: "POST", headers: { "content-type": "application/json", "x-upload-content-type": mimeType, "x-upload-content-length": String(byteSize) }, body: JSON.stringify(metadata)
     });
     if (!response.ok) {
