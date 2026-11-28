@@ -434,7 +434,7 @@ document.getElementById('open-files-btn').addEventListener('click', () => {
 function openPhotos() {
   showScreen('photos');
   cloudBackupGrid.innerHTML = '';
-  cloudBackupStatus.textContent = 'Photos and thumbnails stored in Google Drive appear here.';
+  cloudBackupStatus.textContent = 'Compressed photos stored in Google Drive appear here.';
   loadCloudBackups();
 }
 
@@ -602,7 +602,7 @@ function toggleCloudPhotoSelection(photoId) {
 async function deleteSelectedCloudPhotos() {
   if (!selectedCloudPhotoIds.size || !currentDeviceId) return;
   const ids = [...selectedCloudPhotoIds];
-  if (!confirm(`Permanently delete ${ids.length} selected photo(s), including originals and thumbnails, from Google Drive?`)) return;
+  if (!confirm(`Permanently delete ${ids.length} selected cloud photo backup(s) from Google Drive?`)) return;
   const user = auth.currentUser;
   if (!user) return showStatus('Please sign in again to delete cloud photos.');
   const token = await user.getIdToken();
@@ -620,7 +620,7 @@ async function deleteSelectedCloudPhotos() {
 
 async function clearAllCloudPhotos() {
   if (!currentDeviceId || !cloudPhotoCards.length) return;
-  if (!confirm('Permanently delete ALL cloud photos for this device, including thumbnails and originals, from Google Drive? This cannot be undone.')) return;
+  if (!confirm('Permanently delete ALL cloud photo backups for this device from Google Drive? This cannot be undone.')) return;
   const user = auth.currentUser;
   if (!user) return showStatus('Please sign in again to clear cloud photos.');
   const token = await user.getIdToken();
@@ -678,7 +678,7 @@ async function loadCloudBackups() {
       updateCloudSelectionControls();
       return;
     }
-    cloudBackupStatus.textContent = `${photos.length} cloud photo(s). Thumbnails load automatically; tap a photo for its best available quality.`;
+    cloudBackupStatus.textContent = `${photos.length} compressed cloud photo(s). Tap a photo to view it or use Download to save it.`;
 
     const cards = photos.map(photo => {
       const card = document.createElement('button');
@@ -690,10 +690,7 @@ async function loadCloudBackups() {
       img.loading = 'lazy';
       img.style.cssText = 'width:100%;height:100%;object-fit:cover;';
       const sizeBadge = document.createElement('span');
-      const hasOriginal = Number(photo.hasOriginal) === 1 || photo.hasOriginal === true;
-      sizeBadge.textContent = hasOriginal
-        ? 'Original · ' + formatSize(Number(photo.originalByteSize || 0))
-        : 'Thumbnail · ' + formatSize(Number(photo.byteSize || 0));
+      sizeBadge.textContent = 'Compressed · ' + formatSize(Number(photo.byteSize || 0));
       sizeBadge.style.cssText = 'position:absolute;top:6px;left:6px;z-index:2;padding:3px 6px;border-radius:5px;background:rgba(15,23,42,.88);color:#fff;font-size:10px;pointer-events:none;';
       const label = document.createElement('span');
       label.textContent = 'Loading thumbnail…';
@@ -704,7 +701,37 @@ async function loadCloudBackups() {
       const date = document.createElement('small');
       date.textContent = photo.capturedAt ? new Date(photo.capturedAt).toLocaleString() : '';
       date.style.cssText = 'position:absolute;bottom:5px;left:5px;right:5px;font-size:9px;color:#fff;text-shadow:0 1px 3px #000;pointer-events:none;';
-      card.append(img, sizeBadge, label, selectionMark, date);
+      const downloadButton = document.createElement('span');
+      downloadButton.textContent = '↓';
+      downloadButton.title = 'Download compressed photo';
+      downloadButton.style.cssText = 'position:absolute;right:6px;bottom:6px;z-index:4;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:rgba(15,23,42,.9);color:#fff;font-size:18px;font-weight:700;cursor:pointer;';
+      downloadButton.addEventListener('click', async (event) => {
+        event.stopPropagation();
+        if (cloudPhotosSelectionMode || card.dataset.downloadLoading === '1') return;
+        card.dataset.downloadLoading = '1';
+        try {
+          const response = await fetch(`${PARTY_PARK_API}/v1/photos/${encodeURIComponent(photo.photoId)}/content?variant=compressed`, {
+            headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
+          });
+          if (!response.ok) throw new Error(`Download failed (${response.status})`);
+          const blob = await response.blob();
+          if (!blob.size) throw new Error('The server returned an empty photo');
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = photo.fileName || 'partypark-photo.jpg';
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1500);
+          showStatus('Compressed photo downloaded');
+        } catch (error) {
+          showStatus(error.message || 'Could not download compressed photo');
+        } finally {
+          delete card.dataset.downloadLoading;
+        }
+      });
+      card.append(img, sizeBadge, label, selectionMark, date, downloadButton);
       card.addEventListener('click', async () => {
         if (cloudPhotosSelectionMode) {
           toggleCloudPhotoSelection(photo.photoId);
@@ -713,7 +740,7 @@ async function loadCloudBackups() {
         if (card.dataset.fullLoading === '1') return;
         card.dataset.fullLoading = '1';
         try {
-          const fullResponse = await fetch(`${PARTY_PARK_API}/v1/photos/${encodeURIComponent(photo.photoId)}/content?variant=best`, {
+          const fullResponse = await fetch(`${PARTY_PARK_API}/v1/photos/${encodeURIComponent(photo.photoId)}/content?variant=compressed`, {
             headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
           });
           if (!fullResponse.ok) throw new Error(`Photo request failed (${fullResponse.status})`);
@@ -723,7 +750,7 @@ async function loadCloudBackups() {
           cloudPhotoObjectUrls.push(url);
           img.src = url;
           label.remove();
-          sizeBadge.textContent = (hasOriginal ? 'Original · ' + formatSize(Number(photo.originalByteSize || 0)) : 'Thumbnail · ' + formatSize(Number(photo.byteSize || 0)));
+          sizeBadge.textContent = 'Compressed · ' + formatSize(Number(photo.byteSize || 0));
           card.title = photo.fileName || 'Cloud backup';
         } catch (error) {
           showStatus(error.message || 'Could not load photo');
@@ -754,7 +781,7 @@ async function loadCloudBackups() {
           img.src = url;
           label.remove();
         } catch (error) {
-          label.textContent = 'Thumbnail unavailable';
+          label.textContent = 'Compressed photo unavailable';
           console.warn('Thumbnail load failed for', photo.photoId, error);
         }
       }
