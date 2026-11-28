@@ -374,28 +374,56 @@ async function handle(request, env) {
     const uid = await ownerUid(request, env);
     if (!uid) return fail("Owner authentication required", 401);
     const input = await bodyJson(request) || {};
+    const deviceId = String(input.deviceId || "");
+    if (!/^[A-Za-z0-9_-]{8,100}$/.test(deviceId)) return fail("Valid deviceId is required");
+    const owned = await env.DB.prepare("SELECT device_id FROM devices WHERE device_id=? AND owner_uid=? AND revoked_at IS NULL").bind(deviceId,uid).first();
+    if (!owned) return fail("Device not found",404);
     if (!Array.isArray(input.photoIds) || input.photoIds.length < 1 || input.photoIds.length > 500) return fail("photoIds must contain 1 to 500 ids");
     const photoIds = [...new Set(input.photoIds.map(String))];
     const marks = photoIds.map(() => "?").join(",");
     const rows = await env.DB.prepare(
-      "SELECT photo_id,drive_file_id,original_drive_file_id FROM photos WHERE owner_uid=? AND photo_id IN (" + marks + ")"
-    ).bind(uid, ...photoIds).all();
+      "SELECT photo_id,drive_file_id,original_drive_file_id FROM photos WHERE owner_uid=? AND device_id=? AND photo_id IN (" + marks + ")"
+    ).bind(uid,deviceId,...photoIds).all();
     const deleted = [], failed = [];
     for (const photo of rows.results || []) {
       let ok = true;
-      const ids = [...new Set([photo.drive_file_id, photo.original_drive_file_id].filter(Boolean))];
+      const ids = [...new Set([photo.drive_file_id,photo.original_drive_file_id].filter(Boolean))];
       for (const id of ids) {
-        const response = await driveFetch(env, "/files/" + encodeURIComponent(id), { method: "DELETE" });
+        const response = await driveFetch(env,"/files/"+encodeURIComponent(id),{method:"DELETE"});
         if (!response.ok && response.status !== 404) { ok = false; break; }
       }
       if (ok) {
-        await env.DB.prepare("DELETE FROM photos WHERE photo_id=? AND owner_uid=?").bind(photo.photo_id, uid).run();
+        await env.DB.prepare("DELETE FROM photos WHERE photo_id=? AND owner_uid=? AND device_id=?").bind(photo.photo_id,uid,deviceId).run();
         deleted.push(photo.photo_id);
       } else failed.push(photo.photo_id);
     }
     const missing = photoIds.filter(id => !(rows.results || []).some(photo => photo.photo_id === id));
     failed.push(...missing);
-    return json({ ok: failed.length === 0, deleted, failed }, failed.length ? 207 : 200);
+    return json({ok:failed.length===0,deleted,failed},failed.length?207:200);
+  }
+
+  const clearAllMatch = path.match(/^\\/v1\\/devices\\/([A-Za-z0-9_-]+)\\/photos$/);
+  if (clearAllMatch && request.method === "DELETE") {
+    const uid = await ownerUid(request, env);
+    if (!uid) return fail("Owner authentication required",401);
+    const deviceId = clearAllMatch[1];
+    const owned = await env.DB.prepare("SELECT device_id FROM devices WHERE device_id=? AND owner_uid=? AND revoked_at IS NULL").bind(deviceId,uid).first();
+    if (!owned) return fail("Device not found",404);
+    const rows = await env.DB.prepare("SELECT photo_id,drive_file_id,original_drive_file_id FROM photos WHERE owner_uid=? AND device_id=?").bind(uid,deviceId).all();
+    const deleted = [], failed = [];
+    for (const photo of rows.results || []) {
+      let ok = true;
+      const ids = [...new Set([photo.drive_file_id,photo.original_drive_file_id].filter(Boolean))];
+      for (const id of ids) {
+        const response = await driveFetch(env,"/files/"+encodeURIComponent(id),{method:"DELETE"});
+        if (!response.ok && response.status !== 404) { ok = false; break; }
+      }
+      if (ok) {
+        await env.DB.prepare("DELETE FROM photos WHERE photo_id=? AND owner_uid=? AND device_id=?").bind(photo.photo_id,uid,deviceId).run();
+        deleted.push(photo.photo_id);
+      } else failed.push(photo.photo_id);
+    }
+    return json({ok:failed.length===0,deleted,failed},failed.length?207:200);
   }
 
   const contentMatch = path.match(/^\/v1\/photos\/([A-Za-z0-9_-]+)\/content$/);
