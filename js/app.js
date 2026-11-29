@@ -448,129 +448,6 @@ function clearCloudPhotoUrls() {
 }
 
 
-async function renderOriginalDecisionPanel(token) {
-  const old = document.getElementById('original-decision-panel');
-  if (old) old.remove();
-  if (!currentDeviceId) return;
-
-  // Render the controls immediately; queue data fills in when the API responds.
-  const panel = document.createElement('section');
-  panel.id = 'original-decision-panel';
-  panel.style.cssText = 'margin:12px 0;padding:16px;border:1px solid #475569;border-radius:12px;background:#1e293b;color:#e2e8f0;';
-  const heading = document.createElement('h3');
-  heading.textContent = 'Original upload controls';
-  heading.style.cssText = 'margin:0 0 6px;font-size:16px;';
-  const summary = document.createElement('p');
-  summary.textContent = 'Checking pending original uploads…';
-  summary.style.cssText = 'font-size:13px;margin:0 0 12px;';
-  const actions = document.createElement('div');
-  actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
-  panel.append(heading, summary, actions);
-  cloudBackupStatus.insertAdjacentElement('afterend', panel);
-
-  let data = { totalBytes: 0, photos: [] };
-  let queueAvailable = false;
-  try {
-    const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/pending-originals`, {
-      headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
-    });
-    if (!response.ok) throw new Error(`Pending queue request failed (${response.status})`);
-    data = await response.json();
-    queueAvailable = true;
-  } catch (error) {
-    console.error('Could not load pending original queue:', error);
-    summary.textContent = 'Pending queue status is unavailable. Controls are disabled until it can be checked.';
-  }
-
-  const photos = Array.isArray(data.photos) ? data.photos : [];
-  const totalBytes = Number(data.totalBytes) || 0;
-  const controlsAvailable = queueAvailable && photos.length > 0;
-  if (queueAvailable) {
-    summary.textContent = photos.length
-      ? `${formatSize(totalBytes)} pending across ${photos.length} photos. Choose which originals Partypark should upload.`
-      : 'No pending originals. New originals will upload automatically.';
-  }
-
-  const sendDecision = async (action, photoIds) => {
-    const res = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/original-decisions`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, photoIds })
-    });
-    const result = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(result.error || 'Could not save upload decision');
-    showStatus('Decision saved. Partypark will apply it when it reaches the backend.');
-    await renderOriginalDecisionPanel(token);
-  };
-
-  const makeButton = (label, color, callback) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = label;
-    b.disabled = !controlsAvailable;
-    b.style.cssText = `padding:10px 12px;border:0;border-radius:8px;background:${controlsAvailable ? color : '#64748b'};color:white;font-weight:600;opacity:${controlsAvailable ? '1' : '0.55'};cursor:${controlsAvailable ? 'pointer' : 'not-allowed'};`;
-    b.addEventListener('click', async () => {
-      if (!controlsAvailable) return;
-      b.disabled = true;
-      try { await callback(); }
-      catch (e) { showStatus(e.message); }
-      finally { b.disabled = !controlsAvailable; }
-    });
-    return b;
-  };
-
-  actions.append(
-    makeButton('Upload Everything', '#b91c1c', () => sendDecision('upload_all')),
-    makeButton('Cancel', '#7f1d1d', () => {
-      if (confirm('Discard all pending private originals? Cloud thumbnails will remain.')) {
-        return sendDecision('cancel_all');
-      }
-    }),
-    makeButton('Custom Upload', '#991b1b', () => {
-      const existing = panel.querySelector('.custom-original-selection');
-      if (existing) existing.remove();
-      const custom = document.createElement('div');
-      custom.className = 'custom-original-selection';
-      custom.style.cssText = 'margin-top:14px;max-height:300px;overflow:auto;';
-      const chosen = new Set();
-      const total = document.createElement('p');
-      total.textContent = 'Selected: 0 B';
-      const list = document.createElement('div');
-      photos.forEach(photo => {
-        const row = document.createElement('label');
-        row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid #475569;font-size:12px;';
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.value = photo.photoId;
-        cb.addEventListener('change', () => {
-          if (cb.checked) chosen.add(photo.photoId); else chosen.delete(photo.photoId);
-          const bytes = photos.filter(p => chosen.has(p.photoId))
-            .reduce((n, p) => n + Number(p.originalByteSize || 0), 0);
-          total.textContent = `Selected: ${formatSize(bytes)} (${chosen.size} photos)`;
-        });
-        const name = document.createElement('span');
-        name.textContent = photo.fileName || 'Photo';
-        const size = document.createElement('small');
-        size.textContent = formatSize(photo.originalByteSize || 0);
-        size.style.marginLeft = 'auto';
-        row.append(cb, name, size);
-        list.append(row);
-      });
-      const submit = document.createElement('button');
-      submit.type = 'button';
-      submit.textContent = 'Upload selected';
-      submit.style.cssText = 'margin-top:10px;padding:9px 12px;border:0;border-radius:8px;background:#dc2626;color:white;font-weight:600;';
-      submit.addEventListener('click', async () => {
-        if (!chosen.size) return showStatus('Select at least one photo');
-        submit.disabled = true;
-        try { await sendDecision('upload_selected', [...chosen]); }
-        catch (e) { showStatus(e.message); submit.disabled = false; }
-      });
-      custom.append(total, list, submit);
-      panel.append(custom);
-    })
-  );
-}
 
 let cloudPhotosSelectionMode = false;
 let selectedCloudPhotoIds = new Set();
@@ -672,7 +549,6 @@ async function loadCloudBackups() {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `Cloud API error (${response.status})`);
     const photos = Array.isArray(data.photos) ? data.photos : [];
-    await renderOriginalDecisionPanel(token);
     if (!photos.length) {
       cloudBackupStatus.textContent = 'No Google Drive backups found for this device yet.';
       updateCloudSelectionControls();
