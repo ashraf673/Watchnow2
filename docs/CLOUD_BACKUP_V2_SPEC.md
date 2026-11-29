@@ -8,7 +8,7 @@
 - The thumbnail remains available as a fallback until the original is ready.
 
 ## Pending-original decision panel
-- When the selected device reports at least 100 MB of pending originals, show a prominent red warning with pending bytes and a clear upload decision.
+- Whenever the selected device has pending originals, show pending bytes and the owner upload decisions. Do not apply a queue-size threshold.
 - Offer three actions:
   1. Upload Everything — authorize every pending original.
   2. Cancel — tell Partypark to discard all pending private originals; cloud thumbnails remain.
@@ -21,7 +21,7 @@
 - Partypark uploads the selected 20 when it can reach the backend, even if it was offline when the command was created.
 - Each selected private original is deleted immediately after its successful server commit.
 - Each unselected cloud item remains as a thumbnail-only gallery item.
-- The seven-day limit applies to selected originals awaiting upload, measured from capture time.
+- Selected originals remain queued until uploaded or manually cancelled; do not expire them by age.
 
 ## Cloud retention and deletion
 - Cloud photos do not expire automatically.
@@ -34,4 +34,4 @@
 - Offline commands remain durable until retrieved and acknowledged/applied by the device.
 
 ## Validation
-- Test thumbnail fallback, same-card original replacement, pending queue threshold, selected-byte total, command persistence, offline reconnect, idempotent selection application, manual deletion, and retention cron behavior.
+- Test thumbnail fallback, same-card original replacement, selected-byte total, command persistence, offline reconnect, idempotent selection application, manual deletion, and retention cron behavior.
