@@ -2,7 +2,7 @@ name: Validate Watchnow2
 on:
   push:
     branches:
-      - feature/original-upload-controls
+      - test
   pull_request:
     branches:
       - main
