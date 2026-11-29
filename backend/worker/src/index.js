@@ -219,7 +219,7 @@ async function handle(request, env) {
     // D1 is the source of truth for committed photo records; content endpoints
     // report missing Drive objects when an image is actually opened.
     const result = await env.DB.prepare(
-      "SELECT photo_id AS photoId,device_id AS deviceId,file_name AS fileName,mime_type AS mimeType,byte_size AS byteSize,original_byte_size AS originalByteSize,CASE WHEN original_drive_file_id IS NULL THEN 0 ELSE 1 END AS hasOriginal,captured_at AS capturedAt,uploaded_at AS uploadedAt,expires_at AS expiresAt,width,height FROM photos WHERE owner_uid=? AND device_id=? AND status='ready' ORDER BY uploaded_at DESC LIMIT 500"
+      "SELECT photo_id AS photoId,device_id AS deviceId,file_name AS fileName,mime_type AS mimeType,byte_size AS byteSize,captured_at AS capturedAt,uploaded_at AS uploadedAt,expires_at AS expiresAt,width,height FROM photos WHERE owner_uid=? AND device_id=? AND status='ready' ORDER BY uploaded_at DESC LIMIT 500"
     ).bind(uid,photoListMatch[1]).all();
 
     return json({ photos: result.results || [] });
@@ -235,13 +235,9 @@ async function handle(request, env) {
     if (!mimeType.startsWith("image/")) return fail("Only image uploads are supported");
     const byteSize = Number(input.byteSize || 0);
     if (!Number.isSafeInteger(byteSize) || byteSize <= 0) return fail("A positive photo byteSize is required");
-    const assetType = input.assetType === "original" ? "original" : "thumbnail";
-    const photoId = String(input.photoId || "");
-    if (assetType === "original") {
-      if (!/^[A-Za-z0-9_-]{8,100}$/.test(photoId)) return fail("photoId is required for original upload");
-      const pending = await env.DB.prepare("SELECT photo_id FROM photos WHERE photo_id=? AND owner_uid=? AND device_id=? AND original_pending=1").bind(photoId,device.owner_uid,device.device_id).first();
-      if (!pending) return fail("Pending photo not found",404);
-    }
+    if (input.assetType && input.assetType !== "thumbnail") return fail("Only thumbnail uploads are supported", 400);
+    const assetType = "thumbnail";
+    const photoId = "";
     const folderId = await ensureDeviceFolder(env, device);
     const metadata = { name: input.fileName.replace(/[\\/]/g,"_"), mimeType, parents: [folderId], appProperties: { partyparkDeviceId: device.device_id, partyparkPhotoId: photoId, partyparkAssetType: assetType } };
     const response = await driveFetch(env, "/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size,createdTime", {
@@ -270,6 +266,7 @@ async function handle(request, env) {
     if (!device) return fail("Device authentication required", 401);
     const session = await env.DB.prepare("SELECT * FROM upload_sessions WHERE session_id=? AND device_id=? AND expires_at>?").bind(chunkMatch[1],device.device_id,Date.now()).first();
     if (!session) return fail("Upload session not found or expired", 404);
+    if (session.asset_type !== "thumbnail") return fail("Only thumbnail uploads are supported", 400);
     const data = await request.arrayBuffer();
     if (!data.byteLength || data.byteLength > MAX_CHUNK_BYTES) return fail("Chunk must be between 1 byte and 8 MiB", 413);
     const headers = {};
@@ -285,6 +282,7 @@ async function handle(request, env) {
     if (!device) return fail("Device authentication required", 401);
     const session = await env.DB.prepare("SELECT * FROM upload_sessions WHERE session_id=? AND device_id=? AND expires_at>?").bind(completeMatch[1],device.device_id,Date.now()).first();
     if (!session) return fail("Upload session not found or expired",404);
+    if (session.asset_type !== "thumbnail") return fail("Only thumbnail uploads are supported",400);
     const input = await bodyJson(request) || {};
     const fileId = String(input.driveFileId || "");
     if (!fileId) return fail("driveFileId is required");
@@ -301,16 +299,11 @@ async function handle(request, env) {
       return fail(`Google Drive stored ${storedByteSize} bytes; expected ${expectedByteSize} bytes. The incomplete file was rejected.`, 502);
     }
     const now = Date.now();
-    const photoId = session.photo_id || randomToken(18);
-    if (session.asset_type === "original") {
-      await env.DB.prepare("UPDATE photos SET original_drive_file_id=?,original_byte_size=?,original_uploaded_at=?,original_file_name=?,original_mime_type=?,original_pending=0 WHERE photo_id=? AND owner_uid=? AND device_id=?")
-        .bind(file.id,Number(file.size||0),now,session.file_name,session.mime_type,photoId,device.owner_uid,device.device_id).run();
-    } else {
-      await env.DB.prepare("INSERT INTO photos(photo_id,owner_uid,device_id,drive_file_id,file_name,mime_type,byte_size,captured_at,uploaded_at,expires_at,width,height,status,thumbnail_byte_size,original_byte_size,original_pending) VALUES(?,?,?,?,?,?,?,?,?,?,?,?, 'ready',?,?,?)")
-        .bind(photoId,device.owner_uid,device.device_id,file.id,file.name,file.mimeType || session.mime_type,Number(file.size||0),Number(input.capturedAt||0)||null,now,Number.MAX_SAFE_INTEGER,Number(file.imageMediaMetadata?.width||0)||null,Number(file.imageMediaMetadata?.height||0)||null,Number(file.size||0),Number(input.originalByteSize||0),Number(input.originalByteSize||0)>0?1:0).run();
-    }
+    const photoId = randomToken(18);
+    await env.DB.prepare("INSERT INTO photos(photo_id,owner_uid,device_id,drive_file_id,file_name,mime_type,byte_size,captured_at,uploaded_at,expires_at,width,height,status,thumbnail_byte_size,original_byte_size,original_pending) VALUES(?,?,?,?,?,?,?,?,?,?,?,?, 'ready',?,0,0)")
+      .bind(photoId,device.owner_uid,device.device_id,file.id,file.name,file.mimeType || session.mime_type,Number(file.size||0),Number(input.capturedAt||0)||null,now,Number.MAX_SAFE_INTEGER,Number(file.imageMediaMetadata?.width||0)||null,Number(file.imageMediaMetadata?.height||0)||null,Number(file.size||0)).run();
     await env.DB.prepare("DELETE FROM upload_sessions WHERE session_id=?").bind(session.session_id).run();
-    return json({ photoId, uploadedAt: now, assetType: session.asset_type, expiresAt: null },session.asset_type === "original" ? 200 : 201);
+    return json({ photoId, uploadedAt: now, assetType: "thumbnail", expiresAt: null },201);
   }
 
   const singleDeleteMatch = path.match(/^\/v1\/photos\/([A-Za-z0-9_-]+)$/);
@@ -407,9 +400,7 @@ async function handle(request, env) {
   if (contentMatch && request.method === "GET") {
     const uid = await ownerUid(request, env);
     if (!uid) return fail("Owner authentication required",401);
-    const variant = url.searchParams.get("variant") === "thumbnail" ? "thumbnail" : "best";
-    const sql = variant === "thumbnail" ? "SELECT drive_file_id AS content_file_id,file_name,mime_type FROM photos WHERE photo_id=? AND owner_uid=? AND status='ready'" : "SELECT COALESCE(original_drive_file_id,drive_file_id) AS content_file_id,CASE WHEN original_drive_file_id IS NOT NULL THEN COALESCE(original_file_name,file_name) ELSE file_name END AS file_name,CASE WHEN original_drive_file_id IS NOT NULL THEN COALESCE(original_mime_type,mime_type) ELSE mime_type END AS mime_type FROM photos WHERE photo_id=? AND owner_uid=? AND status='ready'";
-    const photo = await env.DB.prepare(sql).bind(contentMatch[1],uid).first();
+    const photo = await env.DB.prepare("SELECT drive_file_id AS content_file_id,file_name,mime_type FROM photos WHERE photo_id=? AND owner_uid=? AND status='ready'").bind(contentMatch[1],uid).first();
     if (!photo) return fail("Photo not found",404);
     const response = await driveFetch(env,"/files/"+encodeURIComponent(photo.content_file_id)+"?alt=media");
     if (!response.ok) return fail("Google Drive download failed",502);
