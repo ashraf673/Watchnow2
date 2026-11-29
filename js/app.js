@@ -572,7 +572,7 @@ async function loadCloudBackups() {
       img.loading = 'lazy';
       img.style.cssText = 'width:100%;height:100%;object-fit:cover;';
       const sizeBadge = document.createElement('span');
-      sizeBadge.textContent = 'Thumbnail · ' + formatSize(Number(photo.byteSize || 0));
+      sizeBadge.textContent = formatSize(Number(photo.byteSize || 0));
       sizeBadge.style.cssText = 'position:absolute;top:6px;left:6px;z-index:2;padding:3px 6px;border-radius:5px;background:rgba(15,23,42,.88);color:#fff;font-size:10px;pointer-events:none;';
       const label = document.createElement('span');
       label.textContent = 'Loading thumbnail…';
@@ -602,7 +602,7 @@ async function loadCloudBackups() {
           cloudPhotoObjectUrls.push(url);
           img.src = url;
           label.remove();
-          sizeBadge.textContent = 'Thumbnail · ' + formatSize(Number(photo.byteSize || 0));
+          sizeBadge.textContent = formatSize(Number(photo.byteSize || 0));
           card.title = photo.fileName || 'Cloud backup';
         } catch (error) {
           showStatus(error.message || 'Could not load photo');
