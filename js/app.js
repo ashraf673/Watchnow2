@@ -317,7 +317,13 @@ function loadDevices() {
 }
 
 function renderDevices(devices) {
-  const deviceIds = Object.keys(devices);
+  // Ignore orphaned Firebase nodes left by older clients. A real device is
+  // registered with a non-empty name before it is shown in the device list.
+  const deviceIds = Object.keys(devices).filter(id =>
+    devices[id] &&
+    typeof devices[id].name === 'string' &&
+    devices[id].name.trim().length > 0
+  );
 
   const cards = devicesList.querySelectorAll('.device-card');
   cards.forEach(card => card.remove());
