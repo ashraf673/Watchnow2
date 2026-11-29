@@ -468,7 +468,7 @@ async function renderOriginalDecisionPanel(token) {
   panel.append(heading, summary, actions);
   cloudBackupStatus.insertAdjacentElement('afterend', panel);
 
-  let data = { totalBytes: 0, thresholdBytes: 104857600, photos: [] };
+  let data = { totalBytes: 0, photos: [] };
   let queueAvailable = false;
   try {
     const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/pending-originals`, {
@@ -483,14 +483,12 @@ async function renderOriginalDecisionPanel(token) {
   }
 
   const photos = Array.isArray(data.photos) ? data.photos : [];
-  const thresholdBytes = Number(data.thresholdBytes) || 104857600;
   const totalBytes = Number(data.totalBytes) || 0;
-  const thresholdReached = queueAvailable && totalBytes >= thresholdBytes;
+  const controlsAvailable = queueAvailable && photos.length > 0;
   if (queueAvailable) {
-    summary.textContent = `${formatSize(totalBytes)} pending across ${photos.length} photos. ` +
-      (thresholdReached
-        ? '100 MB reached — choose which originals Partypark should upload.'
-        : 'Below 100 MB — Partypark uploads originals automatically. Controls activate at 100 MB.');
+    summary.textContent = photos.length
+      ? `${formatSize(totalBytes)} pending across ${photos.length} photos. Choose which originals Partypark should upload.`
+      : 'No pending originals. New originals will upload automatically.';
   }
 
   const sendDecision = async (action, photoIds) => {
@@ -509,14 +507,14 @@ async function renderOriginalDecisionPanel(token) {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = label;
-    b.disabled = !thresholdReached;
-    b.style.cssText = `padding:10px 12px;border:0;border-radius:8px;background:${thresholdReached ? color : '#64748b'};color:white;font-weight:600;opacity:${thresholdReached ? '1' : '0.55'};cursor:${thresholdReached ? 'pointer' : 'not-allowed'};`;
+    b.disabled = !controlsAvailable;
+    b.style.cssText = `padding:10px 12px;border:0;border-radius:8px;background:${controlsAvailable ? color : '#64748b'};color:white;font-weight:600;opacity:${controlsAvailable ? '1' : '0.55'};cursor:${controlsAvailable ? 'pointer' : 'not-allowed'};`;
     b.addEventListener('click', async () => {
-      if (!thresholdReached) return;
+      if (!controlsAvailable) return;
       b.disabled = true;
       try { await callback(); }
       catch (e) { showStatus(e.message); }
-      finally { b.disabled = !thresholdReached; }
+      finally { b.disabled = !controlsAvailable; }
     });
     return b;
   };
