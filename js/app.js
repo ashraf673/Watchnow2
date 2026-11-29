@@ -479,7 +479,7 @@ function toggleCloudPhotoSelection(photoId) {
 async function deleteSelectedCloudPhotos() {
   if (!selectedCloudPhotoIds.size || !currentDeviceId) return;
   const ids = [...selectedCloudPhotoIds];
-  if (!confirm(`Permanently delete ${ids.length} selected photo(s), including originals and thumbnails, from Google Drive?`)) return;
+  if (!confirm(`Permanently delete ${ids.length} selected photo(s), from Google Drive?`)) return;
   const user = auth.currentUser;
   if (!user) return showStatus('Please sign in again to delete cloud photos.');
   const token = await user.getIdToken();
@@ -497,7 +497,7 @@ async function deleteSelectedCloudPhotos() {
 
 async function clearAllCloudPhotos() {
   if (!currentDeviceId || !cloudPhotoCards.length) return;
-  if (!confirm('Permanently delete ALL cloud photos for this device, including thumbnails and originals, from Google Drive? This cannot be undone.')) return;
+  if (!confirm('Permanently delete ALL cloud photos for this device, from Google Drive? This cannot be undone.')) return;
   const user = auth.currentUser;
   if (!user) return showStatus('Please sign in again to clear cloud photos.');
   const token = await user.getIdToken();
@@ -554,7 +554,7 @@ async function loadCloudBackups() {
       updateCloudSelectionControls();
       return;
     }
-    cloudBackupStatus.textContent = `${photos.length} cloud photo(s). Thumbnails load automatically; tap a photo for its best available quality.`;
+    cloudBackupStatus.textContent = `${photos.length} cloud photo(s). Thumbnails load automatically.`;
 
     const cards = photos.map(photo => {
       const card = document.createElement('button');
@@ -566,10 +566,7 @@ async function loadCloudBackups() {
       img.loading = 'lazy';
       img.style.cssText = 'width:100%;height:100%;object-fit:cover;';
       const sizeBadge = document.createElement('span');
-      const hasOriginal = Number(photo.hasOriginal) === 1 || photo.hasOriginal === true;
-      sizeBadge.textContent = hasOriginal
-        ? 'Original · ' + formatSize(Number(photo.originalByteSize || 0))
-        : 'Thumbnail · ' + formatSize(Number(photo.byteSize || 0));
+      sizeBadge.textContent = 'Thumbnail · ' + formatSize(Number(photo.byteSize || 0));
       sizeBadge.style.cssText = 'position:absolute;top:6px;left:6px;z-index:2;padding:3px 6px;border-radius:5px;background:rgba(15,23,42,.88);color:#fff;font-size:10px;pointer-events:none;';
       const label = document.createElement('span');
       label.textContent = 'Loading thumbnail…';
@@ -589,7 +586,7 @@ async function loadCloudBackups() {
         if (card.dataset.fullLoading === '1') return;
         card.dataset.fullLoading = '1';
         try {
-          const fullResponse = await fetch(`${PARTY_PARK_API}/v1/photos/${encodeURIComponent(photo.photoId)}/content?variant=best`, {
+          const fullResponse = await fetch(`${PARTY_PARK_API}/v1/photos/${encodeURIComponent(photo.photoId)}/content?variant=thumbnail`, {
             headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
           });
           if (!fullResponse.ok) throw new Error(`Photo request failed (${fullResponse.status})`);
@@ -599,7 +596,7 @@ async function loadCloudBackups() {
           cloudPhotoObjectUrls.push(url);
           img.src = url;
           label.remove();
-          sizeBadge.textContent = (hasOriginal ? 'Original · ' + formatSize(Number(photo.originalByteSize || 0)) : 'Thumbnail · ' + formatSize(Number(photo.byteSize || 0)));
+          sizeBadge.textContent = 'Thumbnail · ' + formatSize(Number(photo.byteSize || 0));
           card.title = photo.fileName || 'Cloud backup';
         } catch (error) {
           showStatus(error.message || 'Could not load photo');
