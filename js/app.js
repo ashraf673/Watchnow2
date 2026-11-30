@@ -447,6 +447,15 @@ function openPhotos() {
 
 const PARTY_PARK_API = 'https://partypark-backend.a6h7a3.workers.dev';
 let cloudPhotoObjectUrls = [];
+let cloudPhotosForViewer = [];
+let cloudPhotoViewerIndex = 0;
+let cloudPhotoViewerToken = null;
+let cloudPhotoViewerUrl = null;
+let cloudPhotoViewerScale = 1;
+let cloudPhotoViewerPointers = new Map();
+let cloudPhotoViewerPinchDistance = 0;
+let cloudPhotoViewerPinchScale = 1;
+let cloudPhotosViewMode = 'grid';
 
 function clearCloudPhotoUrls() {
   cloudPhotoObjectUrls.forEach(url => URL.revokeObjectURL(url));
@@ -529,6 +538,131 @@ document.getElementById('clear-all-cloud-photos-btn').addEventListener('click', 
   clearAllCloudPhotos().catch(error => showStatus(error.message));
 });
 
+function setCloudPhotosViewMode(mode) {
+  cloudPhotosViewMode = mode;
+  cloudBackupGrid.classList.toggle('list-view', mode === 'list');
+  const button = document.getElementById('photos-view-toggle-btn');
+  if (button) {
+    button.textContent = mode === 'grid' ? '☷' : '▦';
+    button.title = mode === 'grid' ? 'Switch to list view' : 'Switch to grid view';
+    button.setAttribute('aria-label', button.title);
+  }
+}
+
+document.getElementById('photos-view-toggle-btn').addEventListener('click', () => {
+  setCloudPhotosViewMode(cloudPhotosViewMode === 'grid' ? 'list' : 'grid');
+});
+
+function resetPhotoViewerZoom() {
+  cloudPhotoViewerScale = 1;
+  const image = document.getElementById('photo-viewer-image');
+  image.style.transform = 'translate(0px, 0px) scale(1)';
+}
+
+function photoViewerDistance(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+async function openCloudPhotoViewer(index, photos, token) {
+  cloudPhotosForViewer = photos;
+  cloudPhotoViewerToken = token;
+  cloudPhotoViewerIndex = index;
+  const modal = document.getElementById('cloud-photo-viewer');
+  modal.classList.remove('hidden');
+  document.body.classList.add('photo-viewer-open');
+  await showCloudPhotoAt(index);
+}
+
+async function showCloudPhotoAt(index) {
+  if (!cloudPhotosForViewer.length) return;
+  cloudPhotoViewerIndex = (index + cloudPhotosForViewer.length) % cloudPhotosForViewer.length;
+  const photo = cloudPhotosForViewer[cloudPhotoViewerIndex];
+  const image = document.getElementById('photo-viewer-image');
+  const counter = document.getElementById('photo-viewer-counter');
+  counter.textContent = `${cloudPhotoViewerIndex + 1} / ${cloudPhotosForViewer.length}`;
+  resetPhotoViewerZoom();
+  image.alt = photo.fileName || 'Cloud backup';
+  image.classList.add('photo-loading');
+  const response = await fetch(`${PARTY_PARK_API}/v1/photos/${encodeURIComponent(photo.photoId)}/content?variant=thumbnail`, {
+    headers: { Authorization: `Bearer ${cloudPhotoViewerToken}` }, cache: 'no-store'
+  });
+  if (!response.ok) throw new Error(`Photo request failed (${response.status})`);
+  const blob = await response.blob();
+  if (!blob.size) throw new Error('The server returned an empty image');
+  const url = URL.createObjectURL(blob);
+  if (cloudPhotoViewerUrl) URL.revokeObjectURL(cloudPhotoViewerUrl);
+  cloudPhotoViewerUrl = url;
+  image.src = url;
+  image.classList.remove('photo-loading');
+}
+
+function closeCloudPhotoViewer() {
+  document.getElementById('cloud-photo-viewer').classList.add('hidden');
+  document.body.classList.remove('photo-viewer-open');
+  if (cloudPhotoViewerUrl) URL.revokeObjectURL(cloudPhotoViewerUrl);
+  cloudPhotoViewerUrl = null;
+  cloudPhotoViewerToken = null;
+  cloudPhotoViewerPointers.clear();
+  resetPhotoViewerZoom();
+}
+
+document.getElementById('photo-viewer-close').addEventListener('click', closeCloudPhotoViewer);
+document.getElementById('photo-viewer-prev').addEventListener('click', () => showCloudPhotoAt(cloudPhotoViewerIndex - 1).catch(e => showStatus(e.message)));
+document.getElementById('photo-viewer-next').addEventListener('click', () => showCloudPhotoAt(cloudPhotoViewerIndex + 1).catch(e => showStatus(e.message)));
+document.getElementById('cloud-photo-viewer').addEventListener('click', event => {
+  if (event.target.id === 'cloud-photo-viewer') closeCloudPhotoViewer();
+});
+document.getElementById('photo-viewer-download').addEventListener('click', () => {
+  const photo = cloudPhotosForViewer[cloudPhotoViewerIndex];
+  if (!cloudPhotoViewerUrl || !photo) return;
+  const link = document.createElement('a');
+  link.href = cloudPhotoViewerUrl;
+  link.download = photo.fileName || `watchnow-photo-${cloudPhotoViewerIndex + 1}.jpg`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+});
+document.addEventListener('keydown', event => {
+  if (document.getElementById('cloud-photo-viewer').classList.contains('hidden')) return;
+  if (event.key === 'Escape') closeCloudPhotoViewer();
+  if (event.key === 'ArrowLeft') showCloudPhotoAt(cloudPhotoViewerIndex - 1).catch(e => showStatus(e.message));
+  if (event.key === 'ArrowRight') showCloudPhotoAt(cloudPhotoViewerIndex + 1).catch(e => showStatus(e.message));
+});
+
+const photoViewerStage = document.getElementById('photo-viewer-stage');
+photoViewerStage.addEventListener('pointerdown', event => {
+  if (event.target.closest('.photo-viewer-nav')) return;
+  photoViewerStage.setPointerCapture(event.pointerId);
+  cloudPhotoViewerPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (cloudPhotoViewerPointers.size === 2) {
+    const points = [...cloudPhotoViewerPointers.values()];
+    cloudPhotoViewerPinchDistance = photoViewerDistance(points[0], points[1]);
+    cloudPhotoViewerPinchScale = cloudPhotoViewerScale;
+  }
+});
+photoViewerStage.addEventListener('pointermove', event => {
+  if (!cloudPhotoViewerPointers.has(event.pointerId)) return;
+  cloudPhotoViewerPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (cloudPhotoViewerPointers.size === 2) {
+    const points = [...cloudPhotoViewerPointers.values()];
+    const distance = photoViewerDistance(points[0], points[1]);
+    if (cloudPhotoViewerPinchDistance > 0) {
+      cloudPhotoViewerScale = Math.min(5, Math.max(1, cloudPhotoViewerPinchScale * distance / cloudPhotoViewerPinchDistance));
+      document.getElementById('photo-viewer-image').style.transform = `scale(${cloudPhotoViewerScale})`;
+    }
+  }
+});
+['pointerup', 'pointercancel', 'lostpointercapture'].forEach(type => photoViewerStage.addEventListener(type, event => {
+  cloudPhotoViewerPointers.delete(event.pointerId);
+  if (cloudPhotoViewerPointers.size < 2) cloudPhotoViewerPinchDistance = 0;
+}));
+photoViewerStage.addEventListener('wheel', event => {
+  if (document.getElementById('cloud-photo-viewer').classList.contains('hidden')) return;
+  event.preventDefault();
+  cloudPhotoViewerScale = Math.min(5, Math.max(1, cloudPhotoViewerScale + (event.deltaY < 0 ? 0.25 : -0.25)));
+  document.getElementById('photo-viewer-image').style.transform = `scale(${cloudPhotoViewerScale})`;
+}, { passive: false });
+
 async function loadCloudBackups() {
   if (!currentDeviceId) {
     cloudBackupStatus.textContent = 'Select a device first.';
@@ -542,6 +676,7 @@ async function loadCloudBackups() {
 
   loadCloudBackupsBtn.disabled = true;
   cloudBackupGrid.innerHTML = '';
+  setCloudPhotosViewMode(cloudPhotosViewMode);
   clearCloudPhotoUrls();
   selectedCloudPhotoIds.clear();
   cloudPhotoCards = [];
@@ -562,53 +697,39 @@ async function loadCloudBackups() {
     }
     cloudBackupStatus.textContent = `${photos.length} cloud photo(s). Thumbnails load automatically.`;
 
-    const cards = photos.map(photo => {
+    cloudPhotosForViewer = photos;
+    const cards = photos.map((photo, photoIndex) => {
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = 'media-item';
-      card.style.cssText = 'position:relative;aspect-ratio:1;background:#1e293b;border:0;border-radius:8px;overflow:hidden;color:#e2e8f0;padding:0;cursor:pointer;';
+      card.className = 'media-item cloud-photo-card';
+      card.dataset.photoIndex = String(photoIndex);
       const img = document.createElement('img');
       img.alt = photo.fileName || 'Cloud backup';
       img.loading = 'lazy';
-      img.style.cssText = 'width:100%;height:100%;object-fit:cover;';
       const sizeBadge = document.createElement('span');
+      sizeBadge.className = 'cloud-photo-size';
       sizeBadge.textContent = formatSize(Number(photo.byteSize || 0));
-      sizeBadge.style.cssText = 'position:absolute;top:6px;left:6px;z-index:2;padding:3px 6px;border-radius:5px;background:rgba(15,23,42,.88);color:#fff;font-size:10px;pointer-events:none;';
       const label = document.createElement('span');
+      label.className = 'cloud-photo-loading';
       label.textContent = 'Loading thumbnail…';
-      label.style.cssText = 'position:absolute;left:4px;right:4px;top:40%;font-size:11px;overflow-wrap:anywhere;';
       const selectionMark = document.createElement('span');
-      selectionMark.textContent = '';
-      selectionMark.style.cssText = 'display:none;position:absolute;top:6px;right:6px;z-index:3;width:24px;height:24px;border-radius:50%;background:#2563eb;color:white;place-items:center;font-weight:700;pointer-events:none;';
-      const date = document.createElement('small');
-      date.textContent = photo.capturedAt ? new Date(photo.capturedAt).toLocaleString() : '';
-      date.style.cssText = 'position:absolute;bottom:5px;left:5px;right:5px;font-size:9px;color:#fff;text-shadow:0 1px 3px #000;pointer-events:none;';
-      card.append(img, sizeBadge, label, selectionMark, date);
-      card.addEventListener('click', async () => {
+      selectionMark.className = 'cloud-photo-selection';
+      const meta = document.createElement('span');
+      meta.className = 'cloud-photo-meta';
+      const name = document.createElement('span');
+      name.className = 'cloud-photo-name';
+      name.textContent = photo.fileName || 'Photo';
+      const date = document.createElement('span');
+      date.className = 'cloud-photo-date';
+      date.textContent = photo.capturedAt ? new Date(photo.capturedAt).toLocaleString() : 'Date unavailable';
+      meta.append(name, sizeBadge, date);
+      card.append(img, label, selectionMark, meta);
+      card.addEventListener('click', () => {
         if (cloudPhotosSelectionMode) {
           toggleCloudPhotoSelection(photo.photoId);
           return;
         }
-        if (card.dataset.fullLoading === '1') return;
-        card.dataset.fullLoading = '1';
-        try {
-          const fullResponse = await fetch(`${PARTY_PARK_API}/v1/photos/${encodeURIComponent(photo.photoId)}/content?variant=thumbnail`, {
-            headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
-          });
-          if (!fullResponse.ok) throw new Error(`Photo request failed (${fullResponse.status})`);
-          const blob = await fullResponse.blob();
-          if (!blob.size) throw new Error('The server returned an empty image');
-          const url = URL.createObjectURL(blob);
-          cloudPhotoObjectUrls.push(url);
-          img.src = url;
-          label.remove();
-          sizeBadge.textContent = formatSize(Number(photo.byteSize || 0));
-          card.title = photo.fileName || 'Cloud backup';
-        } catch (error) {
-          showStatus(error.message || 'Could not load photo');
-        } finally {
-          delete card.dataset.fullLoading;
-        }
+        openCloudPhotoViewer(photoIndex, photos, token).catch(error => showStatus(error.message || 'Could not open photo'));
       });
       cloudBackupGrid.appendChild(card);
       cloudPhotoCards.push({ photo, card, selectionMark });
