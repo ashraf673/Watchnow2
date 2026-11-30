@@ -78,6 +78,7 @@
         <button id="photos-back-btn" class="btn-icon">←</button>
         <h2>Photos</h2>
         <div style="display:flex;align-items:center;gap:6px;">
+          <button id="photos-view-toggle-btn" class="btn-icon" type="button" title="Switch to list view" aria-label="Switch to list view">☷</button>
           <button id="select-cloud-photos-btn" class="btn btn-secondary" type="button">Select</button>
           <button id="delete-selected-cloud-photos-btn" class="btn btn-secondary hidden" type="button" disabled>Delete</button>
           <button id="clear-all-cloud-photos-btn" class="btn btn-secondary" type="button">Clear all</button>
@@ -142,6 +143,20 @@
         <button id="location-btn" class="control-btn" title="Show Location">📍</button>
         <button id="camera-off-btn" class="control-btn" title="Camera Off">📷</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Full-screen Cloud Photo Viewer -->
+  <div id="cloud-photo-viewer" class="photo-viewer hidden" aria-modal="true" role="dialog">
+    <div class="photo-viewer-topbar">
+      <button id="photo-viewer-close" class="photo-viewer-action" type="button" aria-label="Close">×</button>
+      <span id="photo-viewer-counter"></span>
+      <button id="photo-viewer-download" class="photo-viewer-action" type="button" title="Download" aria-label="Download photo">↓</button>
+    </div>
+    <div id="photo-viewer-stage" class="photo-viewer-stage">
+      <button id="photo-viewer-prev" class="photo-viewer-nav photo-viewer-prev" type="button" aria-label="Previous photo">‹</button>
+      <img id="photo-viewer-image" alt="Selected photo" draggable="false" />
+      <button id="photo-viewer-next" class="photo-viewer-nav photo-viewer-next" type="button" aria-label="Next photo">›</button>
     </div>
   </div>
 
