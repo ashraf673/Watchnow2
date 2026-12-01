@@ -385,7 +385,10 @@ function createDeviceCard(device, isDisabled) {
   const networkIcon = networkType === 'wifi' ? '📶' : (networkType === 'mobile' ? '📶' : '');
   const signal = getSignalBars(bars);
 
-  const statusText = isDisabled ? 'Disabled' : (device.online ? 'Online' : 'Offline');
+  const lastSeen = Number(device.lastSeen || 0);
+  const heartbeatFresh = lastSeen > 0 && (Date.now() - lastSeen) <= 45000;
+  const isOnline = Boolean(device.online) && heartbeatFresh;
+  const statusText = isDisabled ? 'Disabled' : (isOnline ? 'Online' : 'Offline');
 
   card.innerHTML = `
     <div class="device-info">
