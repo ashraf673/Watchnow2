@@ -200,7 +200,7 @@ async function handle(request, env) {
     return json({ devices: result.results || [] });
   }
 
-  const revokeMatch = path.match(/^\\/v1\\/devices\\/([A-Za-z0-9_-]+)$/);
+  const revokeMatch = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)$/);
   if (revokeMatch && request.method === "DELETE") {
     const uid = await ownerUid(request, env);
     if (!uid) return fail("Owner authentication required", 401);
