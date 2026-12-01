@@ -181,16 +181,29 @@ async function handle(request, env) {
       "SELECT owner_uid FROM owner_access_codes WHERE code_hash=?"
     ).bind(await sha256(code)).first();
     if (!claimed?.owner_uid) return fail("Activation code is invalid", 401);
+    const existingDevice = await env.DB.prepare("SELECT owner_uid,revoked_at FROM devices WHERE device_id=?").bind(input.deviceId).first();
+    if (existingDevice?.revoked_at) return fail("This device was permanently revoked. Start with a fresh installation identity.", 403);
+    if (existingDevice && existingDevice.owner_uid !== claimed.owner_uid) return fail("Device ID is already registered to another owner", 409);
     const now = Date.now();
     const token = randomToken(32);
     const tokenHash = await sha256(token);
     const deviceName = String(input.deviceName || "Android device").slice(0, 80);
     try {
       await env.DB.prepare(
-        "INSERT INTO devices(device_id,owner_uid,device_name,token_hash,created_at,last_seen_at,token_expires_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(device_id) DO UPDATE SET owner_uid=excluded.owner_uid,device_name=excluded.device_name,token_hash=excluded.token_hash,created_at=excluded.created_at,last_seen_at=excluded.last_seen_at,token_expires_at=excluded.token_expires_at,revoked_at=NULL"
+        "INSERT INTO devices(device_id,owner_uid,device_name,token_hash,created_at,last_seen_at,token_expires_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(device_id) DO UPDATE SET owner_uid=excluded.owner_uid,device_name=excluded.device_name,token_hash=excluded.token_hash,created_at=excluded.created_at,last_seen_at=excluded.last_seen_at,token_expires_at=excluded.token_expires_at"
       ).bind(input.deviceId,claimed.owner_uid,deviceName,tokenHash,now,now,now+DEVICE_TOKEN_TTL_MS).run();
     } catch { return fail("Could not register device", 409); }
     return json({ deviceId: input.deviceId, deviceToken: token, ownerUid: claimed.owner_uid, tokenExpiresAt: now + DEVICE_TOKEN_TTL_MS }, 201);
+  }
+
+  const deviceStatusMatch = path.match(/^\\/v1\\/devices\\/([A-Za-z0-9_-]+)\\/status$/);
+  if (deviceStatusMatch && request.method === "GET") {
+    const token = (request.headers.get("Authorization") || "").replace(/^Bearer\\s+/i, "");
+    if (!token) return fail("Device authentication required", 401);
+    const tokenHash = await sha256(token);
+    const device = await env.DB.prepare("SELECT revoked_at FROM devices WHERE device_id=? AND token_hash=?").bind(deviceStatusMatch[1], tokenHash).first();
+    if (!device) return fail("Device authentication required", 401);
+    return json({ allowed: !device.revoked_at, revoked: !!device.revoked_at });
   }
 
   if (path === "/v1/devices" && request.method === "GET") {
@@ -235,7 +248,7 @@ async function handle(request, env) {
       env.DB.prepare("DELETE FROM pending_photos WHERE owner_uid=? AND device_id=?").bind(uid,deviceId),
       env.DB.prepare("DELETE FROM upload_sessions WHERE owner_uid=? AND device_id=?").bind(uid,deviceId),
       env.DB.prepare("DELETE FROM device_commands WHERE owner_uid=? AND device_id=?").bind(uid,deviceId),
-      env.DB.prepare("DELETE FROM devices WHERE owner_uid=? AND device_id=?").bind(uid,deviceId)
+      env.DB.prepare("UPDATE devices SET device_name='Revoked device',drive_folder_id=NULL,token_expires_at=0,revoked_at=? WHERE owner_uid=? AND device_id=?").bind(Date.now(),uid,deviceId)
     ]);
     return json({ok:true,revoked:true,deletedPhotos:photoRows.length});
   }
