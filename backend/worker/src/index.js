@@ -40,7 +40,7 @@ async function bodyJson(request) {
   try { return await request.json(); } catch { return null; }
 }
 async function ownerUid(request, env) {
-  const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+    const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
   if (!token) return null;
 
   // Google/Firebase owner sessions remain supported.
@@ -63,7 +63,7 @@ async function ownerUid(request, env) {
   return session?.owner_uid || null;
 }
 async function deviceAuth(request, env) {
-  const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+    const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
   if (!token) return null;
   const hash = await sha256(token);
   return await env.DB.prepare(
@@ -196,9 +196,9 @@ async function handle(request, env) {
     return json({ deviceId: input.deviceId, deviceToken: token, ownerUid: claimed.owner_uid, tokenExpiresAt: now + DEVICE_TOKEN_TTL_MS }, 201);
   }
 
-  const deviceStatusMatch = path.match(/^\\/v1\\/devices\\/([A-Za-z0-9_-]+)\\/status$/);
+  const deviceStatusMatch = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)\/status$/);
   if (deviceStatusMatch && request.method === "GET") {
-    const token = (request.headers.get("Authorization") || "").replace(/^Bearer\\s+/i, "");
+    const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
     if (!token) return fail("Device authentication required", 401);
     const tokenHash = await sha256(token);
     const device = await env.DB.prepare("SELECT revoked_at FROM devices WHERE device_id=? AND token_hash=?").bind(deviceStatusMatch[1], tokenHash).first();
