@@ -36,6 +36,7 @@ const loadCloudBackupsBtn = document.getElementById('load-cloud-backups-btn');
 // State
 let currentUser = null;
 let currentUid = null;
+let currentOwnerToken = localStorage.getItem('watchnow_owner_token') || null;
 let currentDeviceId = null;
 let currentDeviceData = null;
 let peerConnection = null;
@@ -197,6 +198,11 @@ activationSubmitBtn.addEventListener('click', async () => {
     const snap = await database.ref(`activationCodes/${code}`).once('value');
     if (snap.exists()) {
       const data = snap.val();
+      const ownerSessionResponse = await fetch(`${PARTY_PARK_API}/v1/owner/sessions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+      const ownerSession = await ownerSessionResponse.json().catch(() => ({}));
+      if (!ownerSessionResponse.ok || !ownerSession.ownerToken) throw new Error(ownerSession.error || 'Could not create a secure owner session');
+      currentOwnerToken = ownerSession.ownerToken;
+      localStorage.setItem('watchnow_owner_token', currentOwnerToken);
       currentUid = data.uid;
       currentUser = { uid: currentUid };
       localStorage.setItem('watchnow_uid', currentUid);
@@ -228,6 +234,8 @@ if (savedUid) {
 
 logoutBtn.addEventListener('click', async () => {
   localStorage.removeItem('watchnow_uid');
+  localStorage.removeItem('watchnow_owner_token');
+  currentOwnerToken = null;
   currentUid = null;
   currentUser = null;
   await auth.signOut();
@@ -1015,3 +1023,104 @@ document.getElementById('camera-off-btn').addEventListener('click', () => {
   cameraEnabled = !cameraEnabled;
   sendCommand(cameraEnabled ? 'camera_on' : 'camera_off');
 });
+(function initPartyParkUserManagement() {
+  const header = document.querySelector('#devices-screen .app-header > div');
+  if (!header || document.getElementById('user-data-management-btn')) return;
+  const manageButton = document.createElement('button');
+  manageButton.id = 'user-data-management-btn';
+  manageButton.className = 'btn-icon';
+  manageButton.type = 'button';
+  manageButton.title = 'User Data Management';
+  manageButton.setAttribute('aria-label', 'User Data Management');
+  manageButton.textContent = '👥';
+  header.insertBefore(manageButton, header.firstChild);
+
+  const screen = document.createElement('section');
+  screen.id = 'user-data-management-screen';
+  screen.className = 'screen hidden';
+  screen.innerHTML = `
+    <header class="app-header">
+      <button id="user-data-back-btn" class="btn-icon" type="button" aria-label="Back">←</button>
+      <h2>User Data Management</h2>
+      <button id="user-data-refresh-btn" class="btn-icon" type="button" title="Refresh">↻</button>
+    </header>
+    <main class="content">
+      <div class="card" style="margin-bottom:18px;">
+        <div class="label">Total PartyPark users</div>
+        <div id="partypark-user-total" style="font-size:30px;font-weight:700;">—</div>
+      </div>
+      <div id="partypark-user-list" class="devices-list"><div class="empty-state"><p>Loading users…</p></div></div>
+    </main>`;
+  document.getElementById('app').appendChild(screen);
+  const originalShowScreen = showScreen;
+  window.showScreen = function(name) { screen.classList.add('hidden'); originalShowScreen(name); };
+
+  async function getOwnerToken() {
+    if (auth.currentUser) return auth.currentUser.getIdToken();
+    if (currentOwnerToken) return currentOwnerToken;
+    throw new Error('Please sign in again to manage user data.');
+  }
+  function formatLastSeen(value) {
+    const timestamp = Number(value || 0);
+    return timestamp > 0 ? new Date(timestamp).toLocaleString() : 'Last seen unavailable';
+  }
+  async function loadManagedUsers() {
+    const list = document.getElementById('partypark-user-list');
+    const total = document.getElementById('partypark-user-total');
+    list.innerHTML = '<div class="empty-state"><p>Loading users…</p></div>';
+    try {
+      const snapshot = await database.ref('users/' + currentUid + '/devices').once('value');
+      const devices = snapshot.val() || {};
+      const users = Object.entries(devices).filter(([id, item]) => item && typeof item.name === 'string' && item.name.trim())
+        .map(([id, item]) => ({ id, ...item })).sort((a,b) => Number(b.lastSeen||0)-Number(a.lastSeen||0));
+      total.textContent = String(users.length);
+      list.innerHTML = '';
+      if (!users.length) {
+        list.innerHTML = '<div class="empty-state"><p>No PartyPark users found</p><small>Devices activated with your code will appear here.</small></div>';
+        return;
+      }
+      users.forEach(user => {
+        const card = document.createElement('article'); card.className = 'device-card'; card.style.cursor = 'default';
+        const info = document.createElement('div'); info.className = 'device-info';
+        const name = document.createElement('h3'); name.textContent = user.name;
+        const seen = document.createElement('p'); seen.textContent = 'Last seen: ' + formatLastSeen(user.lastSeen);
+        const state = document.createElement('p'); state.textContent = user.online ? 'Recently reported online' : 'Inactive / last status not online';
+        info.append(name,seen,state);
+        const remove = document.createElement('button'); remove.className='action-btn'; remove.type='button';
+        remove.title='Delete user data'; remove.setAttribute('aria-label','Delete '+user.name); remove.textContent='🗑'; remove.style.color='var(--danger)';
+        remove.addEventListener('click',()=>deleteManagedUser(user));
+        card.append(info,remove); list.appendChild(card);
+      });
+    } catch(error) {
+      console.error('User data list failed:',error);
+      list.innerHTML='<div class="empty-state"><p>Could not load users</p><small></small></div>';
+      list.querySelector('small').textContent=error.message||'Please try again.'; total.textContent='—';
+    }
+  }
+  async function deleteManagedUser(user) {
+    if (!confirm('Permanently delete '+user.name+' and all data belonging to this device?\n\nThis revokes its PartyPark access, deletes its cloud photos and removes its room memberships. Shared rooms and other members will remain. This cannot be undone.')) return;
+    try {
+      const token=await getOwnerToken();
+      const response=await fetch(PARTY_PARK_API+'/v1/devices/'+encodeURIComponent(user.id),{method:'DELETE',headers:{Authorization:'Bearer '+token}});
+      const result=await response.json().catch(()=>({}));
+      if(!response.ok) throw new Error(result.error||'Cloudflare cleanup failed ('+response.status+')');
+      const roomsSnapshot=await database.ref('rooms').once('value');
+      const rooms=roomsSnapshot.val()||{}, updates={};
+      Object.entries(rooms).forEach(([roomCode,room])=>{
+        if(room&&room.members&&Object.prototype.hasOwnProperty.call(room.members,user.id)) updates['rooms/'+roomCode+'/members/'+user.id]=null;
+      });
+      updates['users/'+currentUid+'/devices/'+user.id]=null;
+      updates['signaling/'+user.id]=null; updates['commands/'+user.id]=null;
+      await database.ref().update(updates);
+      showStatus('User data deleted. Shared rooms were preserved.');
+      await loadManagedUsers();
+      if(currentDeviceId===user.id){await stopViewer();currentDeviceId=null;currentDeviceData=null;showScreen('devices');}
+    } catch(error) { console.error('User deletion failed:',error); showStatus('Could not delete user: '+(error.message||'Unknown error')); }
+  }
+  manageButton.addEventListener('click',async()=>{
+    [loginScreen,devicesScreen,deviceDetailsScreen,photosScreen,settingsScreen,viewerScreen].forEach(el=>el.classList.add('hidden'));
+    screen.classList.remove('hidden'); await loadManagedUsers();
+  });
+  document.getElementById('user-data-back-btn').addEventListener('click',()=>showScreen('devices'));
+  document.getElementById('user-data-refresh-btn').addEventListener('click',loadManagedUsers);
+})();
