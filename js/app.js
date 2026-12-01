@@ -1106,11 +1106,12 @@ document.getElementById('camera-off-btn').addEventListener('click', () => {
       const token=await getOwnerToken();
       const response=await fetch(PARTY_PARK_API+'/v1/devices/'+encodeURIComponent(user.id),{method:'DELETE',headers:{Authorization:'Bearer '+token}});
       const result=await response.json().catch(()=>({}));
-      if(!response.ok) throw new Error(result.error||'Cloudflare cleanup failed ('+response.status+')');
+      if(!response.ok || response.status===207) throw new Error(result.error||'Cloudflare cleanup failed ('+response.status+')');
       const roomsSnapshot=await database.ref('rooms').once('value');
       const rooms=roomsSnapshot.val()||{}, updates={};
       Object.entries(rooms).forEach(([roomCode,room])=>{
         if(room&&room.members&&Object.prototype.hasOwnProperty.call(room.members,user.id)) updates['rooms/'+roomCode+'/members/'+user.id]=null;
+        if(room&&room.creatorId===user.id) updates['rooms/'+roomCode+'/creatorId']=null;
       });
       updates['users/'+currentUid+'/devices/'+user.id]=null;
       updates['signaling/'+user.id]=null; updates['commands/'+user.id]=null;
