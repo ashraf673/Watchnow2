@@ -201,9 +201,11 @@ async function handle(request, env) {
     const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
     if (!token) return fail("Device authentication required", 401);
     const tokenHash = await sha256(token);
-    const device = await env.DB.prepare("SELECT revoked_at FROM devices WHERE device_id=? AND token_hash=?").bind(deviceStatusMatch[1], tokenHash).first();
+    const device = await env.DB.prepare("SELECT revoked_at,token_hash FROM devices WHERE device_id=?").bind(deviceStatusMatch[1]).first();
     if (!device) return fail("Device authentication required", 401);
-    return json({ allowed: !device.revoked_at, revoked: !!device.revoked_at });
+    if (device.revoked_at) return json({ allowed: false, revoked: true });
+    if (device.token_hash !== tokenHash) return fail("Device authentication required", 401);
+    return json({ allowed: true, revoked: false });
   }
 
   if (path === "/v1/devices" && request.method === "GET") {
@@ -219,7 +221,12 @@ async function handle(request, env) {
     if (!uid) return fail("Owner authentication required", 401);
     const deviceId = revokeMatch[1];
     const device = await env.DB.prepare("SELECT device_id,drive_folder_id FROM devices WHERE device_id=? AND owner_uid=?").bind(deviceId,uid).first();
-    if (!device) return json({ ok: true, alreadyDeleted: true });
+    if (!device) {
+      const now = Date.now();
+      await env.DB.prepare("INSERT OR IGNORE INTO devices(device_id,owner_uid,device_name,token_hash,created_at,last_seen_at,token_expires_at,revoked_at) VALUES(?,?,'Revoked device','',?,?,0,?)")
+        .bind(deviceId,uid,now,now,now).run();
+      return json({ ok: true, revoked: true, alreadyDeleted: true });
+    }
     await env.DB.prepare("UPDATE devices SET revoked_at=? WHERE device_id=? AND owner_uid=?").bind(Date.now(),deviceId,uid).run();
 
     const photos = await env.DB.prepare("SELECT photo_id,drive_file_id,original_drive_file_id FROM photos WHERE owner_uid=? AND device_id=?").bind(uid,deviceId).all();
