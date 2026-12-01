@@ -200,12 +200,44 @@ async function handle(request, env) {
     return json({ devices: result.results || [] });
   }
 
-  const revokeMatch = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)$/);
+  const revokeMatch = path.match(/^\\/v1\\/devices\\/([A-Za-z0-9_-]+)$/);
   if (revokeMatch && request.method === "DELETE") {
     const uid = await ownerUid(request, env);
     if (!uid) return fail("Owner authentication required", 401);
-    await env.DB.prepare("UPDATE devices SET revoked_at=? WHERE device_id=? AND owner_uid=?").bind(Date.now(),revokeMatch[1],uid).run();
-    return json({ ok: true });
+    const deviceId = revokeMatch[1];
+    const device = await env.DB.prepare("SELECT device_id,drive_folder_id FROM devices WHERE device_id=? AND owner_uid=?").bind(deviceId,uid).first();
+    if (!device) return json({ ok: true, alreadyDeleted: true });
+    await env.DB.prepare("UPDATE devices SET revoked_at=? WHERE device_id=? AND owner_uid=?").bind(Date.now(),deviceId,uid).run();
+
+    const photos = await env.DB.prepare("SELECT photo_id,drive_file_id,original_drive_file_id FROM photos WHERE owner_uid=? AND device_id=?").bind(uid,deviceId).all();
+    const photoRows = photos.results || [];
+    const driveIds = [...new Set(photoRows.flatMap(photo => [photo.drive_file_id,photo.original_drive_file_id]).filter(Boolean))];
+    const failedDriveItems = [];
+    if (driveIds.length) {
+      const accessToken = await googleAccessToken(env);
+      let next = 0;
+      const worker = async () => {
+        while (next < driveIds.length) {
+          const id = driveIds[next++];
+          const response = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(id), { method:"DELETE", headers:{Authorization:"Bearer "+accessToken} });
+          if (!response.ok && response.status !== 404) failedDriveItems.push(id);
+        }
+      };
+      await Promise.all(Array.from({length:Math.min(12,driveIds.length)},()=>worker()));
+    }
+    if (failedDriveItems.length) return json({error:"Device access was revoked, but some Google Drive files could not be deleted. Retry deletion.",revoked:true,failedDriveItems:failedDriveItems.length},207);
+    if (device.drive_folder_id) {
+      const folderResponse=await driveFetch(env,"/files/"+encodeURIComponent(device.drive_folder_id),{method:"DELETE"});
+      if(!folderResponse.ok&&folderResponse.status!==404) return json({error:"Device access was revoked, but its Google Drive folder could not be deleted. Retry deletion.",revoked:true},207);
+    }
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM photos WHERE owner_uid=? AND device_id=?").bind(uid,deviceId),
+      env.DB.prepare("DELETE FROM pending_photos WHERE owner_uid=? AND device_id=?").bind(uid,deviceId),
+      env.DB.prepare("DELETE FROM upload_sessions WHERE owner_uid=? AND device_id=?").bind(uid,deviceId),
+      env.DB.prepare("DELETE FROM device_commands WHERE owner_uid=? AND device_id=?").bind(uid,deviceId),
+      env.DB.prepare("DELETE FROM devices WHERE owner_uid=? AND device_id=?").bind(uid,deviceId)
+    ]);
+    return json({ok:true,revoked:true,deletedPhotos:photoRows.length});
   }
 
   const photoListMatch = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)\/photos$/);
