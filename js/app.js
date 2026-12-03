@@ -1179,17 +1179,17 @@ async function loadVideos() {
     for (const video of videos) {
       const card = document.createElement('article');
       card.className = 'video-card';
+      const frame = document.createElement('div');
+      frame.className = 'video-preview';
       if (video.status === 'deleted') {
-        const missing = document.createElement('div');
-        missing.className = 'video-deleted';
-        missing.textContent = 'Video is deleted';
-        card.appendChild(missing);
+        frame.classList.add('video-deleted');
+        frame.textContent = 'Video is deleted';
       } else if (video.status === 'ready' && video.driveFileId) {
         const player = document.createElement('video');
         player.controls = true;
         player.preload = 'none';
-        player.poster = '';
-        card.appendChild(player);
+        player.playsInline = true;
+        frame.appendChild(player);
         player.addEventListener('play', async () => {
           if (player.src) return;
           const file = await fetch(`${PARTY_PARK_API}/v1/videos/${encodeURIComponent(video.videoId)}/content?which=full`, {
@@ -1200,35 +1200,43 @@ async function loadVideos() {
           player.play().catch(() => {});
         }, { once: true });
       } else if (video.previewFileId) {
-        const img = document.createElement('img');
-        img.alt = video.fileName || 'Video preview';
-        card.appendChild(img);
         fetch(`${PARTY_PARK_API}/v1/videos/${encodeURIComponent(video.videoId)}/content?which=preview`, {
           headers: { Authorization: `Bearer ${token}` }
         }).then(async (preview) => {
-          if (preview.ok) img.src = URL.createObjectURL(await preview.blob());
-        }).catch(() => {});
+          if (!preview.ok) { frame.textContent = 'Preview not ready'; return; }
+          const img = document.createElement('img');
+          img.alt = '';
+          img.src = URL.createObjectURL(await preview.blob());
+          frame.replaceChildren(img);
+        }).catch(() => { frame.textContent = 'Preview not ready'; });
       } else {
-        const waiting = document.createElement('div');
-        waiting.className = 'video-deleted';
-        waiting.textContent = 'Preview waiting';
-        card.appendChild(waiting);
+        frame.textContent = 'Preview waiting';
       }
+      const copy = document.createElement('div');
+      copy.className = 'video-copy';
       const name = document.createElement('span');
       name.className = 'video-name';
       name.textContent = video.fileName || 'Video';
+      const location = document.createElement('span');
+      location.className = 'video-location';
+      location.textContent = video.location || '';
       const meta = document.createElement('span');
       meta.className = 'video-meta';
       const when = video.capturedAt ? new Date(Number(video.capturedAt)).toLocaleString() : '';
-      if (video.status === 'uploading') {
-        const sent = Number(video.uploadedBytes || 0);
-        const total = Number(video.byteSize || 0);
-        const pct = total > 0 ? Math.min(99, Math.round(sent * 100 / total)) : 0;
-        meta.textContent = `Uploading ${pct}%`;
-      } else if (video.status !== 'deleted') {
-        meta.textContent = `${formatSize(Number(video.byteSize || 0))} · ${when}`;
+      const total = Number(video.byteSize || 0);
+      const sizeLabel = total > 0 ? formatSize(total) : 'Size unknown';
+      if (video.status !== 'deleted') {
+        const parts = [];
+        if (video.status === 'uploading') {
+          const sent = Number(video.uploadedBytes || 0);
+          parts.push(total > 0 ? `Uploading ${Math.min(99, Math.round(sent * 100 / total))}%` : 'Uploading…');
+        }
+        parts.push(sizeLabel);
+        if (when) parts.push(when);
+        meta.textContent = parts.join(' · ');
       }
-      card.append(name, meta);
+      copy.append(name, location, meta);
+      card.append(frame, copy);
       if (video.status === 'listed') {
         const button = document.createElement('button');
         button.type = 'button';

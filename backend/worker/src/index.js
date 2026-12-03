@@ -557,7 +557,7 @@ async function handleVideo(request, env, path) {
     const input = await bodyJson(request);
     const videoId = String(input?.videoId || "");
     const fileName = String(input?.fileName || "").slice(0, 240);
-    const location = String(input?.location || "").slice(0, 500);
+    const location = String(input?.location || "").slice(0, 2000);
     const byteSize = Number(input?.byteSize || 0);
     const capturedAt = Number(input?.capturedAt || 0);
     if (!/^[A-Za-z0-9_-]{8,100}$/.test(videoId) || !fileName) return fail("videoId and fileName are required");
@@ -565,6 +565,9 @@ async function handleVideo(request, env, path) {
     if (!existing) {
       await env.DB.prepare("INSERT INTO videos(video_id,owner_uid,device_id,file_name,byte_size,captured_at,location,status,created_at) VALUES(?,?,?,?,?,?,?,'listed',?)")
         .bind(videoId, device.owner_uid, device.device_id, fileName, byteSize, capturedAt, location, Date.now()).run();
+    } else if (existing.status !== "deleted") {
+      await env.DB.prepare("UPDATE videos SET file_name=?,captured_at=?,location=?,byte_size=CASE WHEN ?>0 THEN ? ELSE byte_size END WHERE video_id=?")
+        .bind(fileName, capturedAt, location, byteSize, byteSize, videoId).run();
     }
     return json({ ok: true, videoId, status: existing?.status || "listed" });
   }
@@ -603,7 +606,7 @@ async function handleVideo(request, env, path) {
     const now = Date.now();
     await env.DB.prepare("INSERT INTO video_upload_sessions(session_id,owner_uid,device_id,video_id,kind,drive_session_url,file_name,mime_type,byte_size,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
       .bind(sessionId, device.owner_uid, device.device_id, videoId, kind, sessionUrl, metadata.name, mimeType, byteSize, now, now + UPLOAD_SESSION_TTL_MS).run();
-    if (kind === "full") await env.DB.prepare("UPDATE videos SET status='uploading',mime_type=?,uploaded_bytes=0 WHERE video_id=? AND status!='ready'").bind(mimeType, videoId).run();
+    if (kind === "full") await env.DB.prepare("UPDATE videos SET status='uploading',mime_type=?,byte_size=?,uploaded_bytes=0 WHERE video_id=? AND status!='ready'").bind(mimeType, byteSize, videoId).run();
     return json({ sessionId, maxChunkBytes: MAX_CHUNK_BYTES }, 201);
   }
 
