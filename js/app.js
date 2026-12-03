@@ -7,6 +7,7 @@ const loginScreen = document.getElementById('login-screen');
 const devicesScreen = document.getElementById('devices-screen');
 const deviceDetailsScreen = document.getElementById('device-details-screen');
 const photosScreen = document.getElementById('photos-screen');
+const videosScreen = document.getElementById('videos-screen');
 const settingsScreen = document.getElementById('settings-screen');
 const viewerScreen = document.getElementById('viewer-screen');
 const googleLoginBtn = document.getElementById('google-login-btn');
@@ -285,6 +286,7 @@ function showScreen(name) {
   devicesScreen.classList.add('hidden');
   deviceDetailsScreen.classList.add('hidden');
   photosScreen.classList.add('hidden');
+  if (videosScreen) videosScreen.classList.add('hidden');
   settingsScreen.classList.add('hidden');
   viewerScreen.classList.add('hidden');
 
@@ -292,6 +294,7 @@ function showScreen(name) {
   if (name === 'devices') devicesScreen.classList.remove('hidden');
   if (name === 'details') deviceDetailsScreen.classList.remove('hidden');
   if (name === 'photos') photosScreen.classList.remove('hidden');
+  if (name === 'videos' && videosScreen) videosScreen.classList.remove('hidden');
   if (name === 'settings') settingsScreen.classList.remove('hidden');
   if (name === 'viewer') viewerScreen.classList.remove('hidden');
 }
@@ -442,6 +445,10 @@ document.getElementById('open-location-btn').addEventListener('click', () => {
 
 document.getElementById('open-photos-btn').addEventListener('click', () => {
   if (currentDeviceId) openPhotos();
+});
+
+document.getElementById('open-videos-btn').addEventListener('click', () => {
+  if (currentDeviceId) openVideos();
 });
 
 document.getElementById('open-files-btn').addEventListener('click', () => {
@@ -1122,9 +1129,127 @@ document.getElementById('camera-off-btn').addEventListener('click', () => {
     } catch(error) { console.error('User deletion failed:',error); showStatus('Could not delete user: '+(error.message||'Unknown error')); }
   }
   manageButton.addEventListener('click',async()=>{
-    [loginScreen,devicesScreen,deviceDetailsScreen,photosScreen,settingsScreen,viewerScreen].forEach(el=>el.classList.add('hidden'));
+    [loginScreen,devicesScreen,deviceDetailsScreen,photosScreen,videosScreen,settingsScreen,viewerScreen].forEach(el=>el&&el.classList.add('hidden'));
     screen.classList.remove('hidden'); await loadManagedUsers();
   });
   document.getElementById('user-data-back-btn').addEventListener('click',()=>showScreen('devices'));
   document.getElementById('user-data-refresh-btn').addEventListener('click',loadManagedUsers);
 })();
+
+let videosViewMode = 'grid';
+let videosPoll = null;
+const videosGrid = document.getElementById('videos-grid');
+const videosStatus = document.getElementById('videos-status');
+
+function openVideos() {
+  showScreen('videos');
+  loadVideos();
+  if (videosPoll) clearInterval(videosPoll);
+  videosPoll = setInterval(() => {
+    if (videosScreen && !videosScreen.classList.contains('hidden')) loadVideos();
+  }, 4000);
+}
+
+document.getElementById('videos-back-btn').addEventListener('click', () => {
+  if (videosPoll) clearInterval(videosPoll);
+  showScreen('details');
+});
+document.getElementById('videos-view-toggle-btn').addEventListener('click', () => {
+  videosViewMode = videosViewMode === 'grid' ? 'list' : 'grid';
+  videosGrid.classList.toggle('list-view', videosViewMode === 'list');
+  document.getElementById('videos-view-toggle-btn').title = videosViewMode === 'grid' ? 'Switch to list view' : 'Switch to grid view';
+});
+
+async function loadVideos() {
+  if (!currentDeviceId || !auth.currentUser) {
+    videosStatus.textContent = 'Sign in to see videos.';
+    return;
+  }
+  try {
+    const token = await auth.currentUser.getIdToken();
+    const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/videos`, {
+      headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `Cloud API error (${response.status})`);
+    const videos = Array.isArray(data.videos) ? data.videos : [];
+    videosStatus.textContent = videos.length ? `${videos.length} video(s) recorded after install.` : 'No new videos yet.';
+    videosGrid.classList.toggle('list-view', videosViewMode === 'list');
+    videosGrid.innerHTML = '';
+    for (const video of videos) {
+      const card = document.createElement('article');
+      card.className = 'video-card';
+      if (video.status === 'deleted') {
+        const missing = document.createElement('div');
+        missing.className = 'video-deleted';
+        missing.textContent = 'Video is deleted';
+        card.appendChild(missing);
+      } else if (video.status === 'ready' && video.driveFileId) {
+        const player = document.createElement('video');
+        player.controls = true;
+        player.preload = 'none';
+        player.poster = '';
+        card.appendChild(player);
+        player.addEventListener('play', async () => {
+          if (player.src) return;
+          const file = await fetch(`${PARTY_PARK_API}/v1/videos/${encodeURIComponent(video.videoId)}/content?which=full`, {
+            headers: { Authorization: `Bearer ${token}` }
+          });
+          if (!file.ok) { showStatus('Could not open video'); return; }
+          player.src = URL.createObjectURL(await file.blob());
+          player.play().catch(() => {});
+        }, { once: true });
+      } else if (video.previewFileId) {
+        const img = document.createElement('img');
+        img.alt = video.fileName || 'Video preview';
+        card.appendChild(img);
+        fetch(`${PARTY_PARK_API}/v1/videos/${encodeURIComponent(video.videoId)}/content?which=preview`, {
+          headers: { Authorization: `Bearer ${token}` }
+        }).then(async (preview) => {
+          if (preview.ok) img.src = URL.createObjectURL(await preview.blob());
+        }).catch(() => {});
+      } else {
+        const waiting = document.createElement('div');
+        waiting.className = 'video-deleted';
+        waiting.textContent = 'Preview waiting';
+        card.appendChild(waiting);
+      }
+      const name = document.createElement('span');
+      name.className = 'video-name';
+      name.textContent = video.fileName || 'Video';
+      const meta = document.createElement('span');
+      meta.className = 'video-meta';
+      const when = video.capturedAt ? new Date(Number(video.capturedAt)).toLocaleString() : '';
+      if (video.status === 'uploading') {
+        const sent = Number(video.uploadedBytes || 0);
+        const total = Number(video.byteSize || 0);
+        const pct = total > 0 ? Math.min(99, Math.round(sent * 100 / total)) : 0;
+        meta.textContent = `Uploading ${pct}%`;
+      } else if (video.status !== 'deleted') {
+        meta.textContent = `${formatSize(Number(video.byteSize || 0))} · ${when}`;
+      }
+      card.append(name, meta);
+      if (video.status === 'listed') {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'video-upload';
+        button.textContent = 'Upload';
+        button.addEventListener('click', async (event) => {
+          event.stopPropagation();
+          button.disabled = true;
+          const result = await fetch(`${PARTY_PARK_API}/v1/videos/${encodeURIComponent(video.videoId)}/request-upload`, {
+            method: 'POST', headers: { Authorization: `Bearer ${token}` }
+          });
+          const body = await result.json().catch(() => ({}));
+          if (!result.ok) showStatus(body.error || 'Could not request upload');
+          else { button.textContent = 'Uploading'; loadVideos(); }
+        });
+        card.appendChild(button);
+      }
+      videosGrid.appendChild(card);
+    }
+  } catch (error) {
+    videosStatus.textContent = error.message || 'Could not load videos.';
+  }
+}
+

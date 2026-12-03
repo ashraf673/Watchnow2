@@ -67,6 +67,7 @@
           <button class="feature-btn" id="open-camera-btn">📷<br>Camera</button>
           <button class="feature-btn" id="open-location-btn">📍<br>Location</button>
           <button class="feature-btn" id="open-photos-btn">🖼️<br>Photos</button>
+          <button class="feature-btn" id="open-videos-btn">▶<br>Videos</button>
           <button class="feature-btn" id="open-files-btn">📁<br>File Manager</button>
         </div>
       </div>
@@ -94,6 +95,18 @@
           <p id="cloud-backup-status" style="color:#94a3b8;font-size:12px;">Photos and thumbnails stored in Google Drive appear here.</p>
           <div id="cloud-backup-grid" class="media-grid"></div>
         </div>
+      </div>
+    </div>
+
+    <div id="videos-screen" class="screen hidden">
+      <header class="app-header">
+        <button id="videos-back-btn" class="btn-icon">←</button>
+        <h2>Videos</h2>
+        <button id="videos-view-toggle-btn" class="btn-icon" type="button" title="Switch to list view">☷</button>
+      </header>
+      <div class="content">
+        <p id="videos-status" style="color:#94a3b8;font-size:12px;">Videos recorded after Partypark was installed appear here.</p>
+        <div id="videos-grid" class="media-grid video-grid"></div>
       </div>
     </div>
 
@@ -167,6 +180,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-storage-compat.js"></script>
 
   <script src="js/firebase-config.js"></script>
-  <script src="js/app.js?v=20261201-user-data-1"></script>
+  <script src="js/app.js?v=20261203-videos-1"></script>
 </body>
 </html>
