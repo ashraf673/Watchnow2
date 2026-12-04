@@ -1292,8 +1292,15 @@ async function preparePlayUrl(video) {
     headers: { Authorization: `Bearer ${token}` }
   });
   const data = await ticket.json().catch(() => ({}));
-  if (!ticket.ok || !data.url) throw new Error(data.error || 'Could not open video');
-  return data.url;
+  if (ticket.ok && data.url) return data.url;
+  const file = await fetch(`${PARTY_PARK_API}/v1/videos/${encodeURIComponent(video.videoId)}/content?which=full`, {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  if (!file.ok) {
+    const body = await file.json().catch(() => ({}));
+    throw new Error(data.error || body.error || 'Could not open video');
+  }
+  return URL.createObjectURL(await file.blob());
 }
 
 function startPreparedVideo(url) {
