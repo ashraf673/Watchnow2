@@ -53,7 +53,7 @@ function showStatus(msg) {
   if (existing) existing.remove();
   const div = document.createElement('div');
   div.id = 'status-msg';
-  div.style.cssText = 'position:fixed;bottom:20px;left:20px;right:20px;background:#1e293b;color:white;padding:12px;border-radius:8px;z-index:9999;font-size:14px;text-align:center;';
+  div.style.cssText = 'position:fixed;bottom:20px;left:20px;right:20px;background:#1e293b;color:white;padding:12px;border-radius:8px;z-index:30000;font-size:14px;text-align:center;';
   div.textContent = msg;
   document.body.appendChild(div);
   setTimeout(() => div.remove(), 4000);
@@ -1184,21 +1184,6 @@ async function loadVideos() {
       if (video.status === 'deleted') {
         frame.classList.add('video-deleted');
         frame.textContent = 'Video is deleted';
-      } else if (video.status === 'ready' && video.driveFileId) {
-        const player = document.createElement('video');
-        player.controls = true;
-        player.preload = 'none';
-        player.playsInline = true;
-        frame.appendChild(player);
-        player.addEventListener('play', async () => {
-          if (player.src) return;
-          const file = await fetch(`${PARTY_PARK_API}/v1/videos/${encodeURIComponent(video.videoId)}/content?which=full`, {
-            headers: { Authorization: `Bearer ${token}` }
-          });
-          if (!file.ok) { showStatus('Could not open video'); return; }
-          player.src = URL.createObjectURL(await file.blob());
-          player.play().catch(() => {});
-        }, { once: true });
       } else if (video.previewFileId) {
         fetch(`${PARTY_PARK_API}/v1/videos/${encodeURIComponent(video.videoId)}/content?which=preview`, {
           headers: { Authorization: `Bearer ${token}` }
@@ -1210,7 +1195,7 @@ async function loadVideos() {
           frame.replaceChildren(img);
         }).catch(() => { frame.textContent = 'Preview not ready'; });
       } else {
-        frame.textContent = 'Preview waiting';
+        frame.textContent = video.status === 'ready' ? 'Uploaded' : 'Preview waiting';
       }
       const copy = document.createElement('div');
       copy.className = 'video-copy';
@@ -1237,6 +1222,10 @@ async function loadVideos() {
       }
       copy.append(name, location, meta);
       card.append(frame, copy);
+      if (video.status === 'ready' && video.driveFileId) {
+        card.classList.add('is-ready');
+        card.addEventListener('click', () => openUploadedVideo(video));
+      }
       if (video.status === 'listed') {
         const button = document.createElement('button');
         button.type = 'button';
@@ -1260,4 +1249,168 @@ async function loadVideos() {
     videosStatus.textContent = error.message || 'Could not load videos.';
   }
 }
+
+let openVideo = null;
+let videoPosterUrl = null;
+let readyPlayUrl = null;
+let playUrlPromise = null;
+
+function closeUploadedVideo() {
+  const player = document.getElementById('video-viewer-player');
+  const poster = document.getElementById('video-viewer-poster');
+  const play = document.getElementById('video-viewer-play');
+  if (player) {
+    player.pause();
+    player.removeAttribute('src');
+    player.load();
+    player.classList.add('hidden');
+  }
+  if (poster) {
+    poster.removeAttribute('src');
+    poster.classList.remove('hidden');
+  }
+  if (videoPosterUrl) {
+    URL.revokeObjectURL(videoPosterUrl);
+    videoPosterUrl = null;
+  }
+  if (play) {
+    play.disabled = false;
+    play.textContent = '▶';
+    play.classList.remove('hidden');
+  }
+  openVideo = null;
+  readyPlayUrl = null;
+  playUrlPromise = null;
+  document.getElementById('video-viewer').classList.add('hidden');
+  document.body.classList.remove('photo-viewer-open');
+}
+
+async function preparePlayUrl(video) {
+  const token = await auth.currentUser.getIdToken();
+  const ticket = await fetch(`${PARTY_PARK_API}/v1/videos/${encodeURIComponent(video.videoId)}/play`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  const data = await ticket.json().catch(() => ({}));
+  if (!ticket.ok || !data.url) throw new Error(data.error || 'Could not open video');
+  return data.url;
+}
+
+function startPreparedVideo(url) {
+  const player = document.getElementById('video-viewer-player');
+  const poster = document.getElementById('video-viewer-poster');
+  const play = document.getElementById('video-viewer-play');
+  player.classList.remove('hidden');
+  poster.classList.add('hidden');
+  play.classList.add('hidden');
+  if (player.src !== url) player.src = url;
+  return player.play();
+}
+
+async function openUploadedVideo(video) {
+  openVideo = video;
+  readyPlayUrl = null;
+  const player = document.getElementById('video-viewer-player');
+  const poster = document.getElementById('video-viewer-poster');
+  const play = document.getElementById('video-viewer-play');
+  document.getElementById('video-viewer-title').textContent = video.fileName || 'Video';
+  player.pause();
+  player.removeAttribute('src');
+  player.load();
+  player.classList.add('hidden');
+  poster.classList.remove('hidden');
+  poster.removeAttribute('src');
+  if (videoPosterUrl) {
+    URL.revokeObjectURL(videoPosterUrl);
+    videoPosterUrl = null;
+  }
+  play.disabled = false;
+  play.textContent = '▶';
+  play.classList.remove('hidden');
+  document.getElementById('video-viewer').classList.remove('hidden');
+  document.body.classList.add('photo-viewer-open');
+  playUrlPromise = preparePlayUrl(video).then(url => {
+    if (openVideo === video) readyPlayUrl = url;
+    return url;
+  }).catch(error => {
+    if (openVideo === video) showStatus(error.message || 'Could not open video');
+    throw error;
+  });
+  if (!video.previewFileId || !auth.currentUser) return;
+  try {
+    const token = await auth.currentUser.getIdToken();
+    const preview = await fetch(`${PARTY_PARK_API}/v1/videos/${encodeURIComponent(video.videoId)}/content?which=preview`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (!preview.ok || openVideo !== video) return;
+    videoPosterUrl = URL.createObjectURL(await preview.blob());
+    poster.src = videoPosterUrl;
+  } catch (error) {
+    console.warn('Video poster failed', error);
+  }
+}
+
+function playUploadedVideo() {
+  if (!openVideo || !auth.currentUser) return;
+  const play = document.getElementById('video-viewer-play');
+  if (readyPlayUrl) {
+    startPreparedVideo(readyPlayUrl).catch(() => showStatus('Could not play video'));
+    return;
+  }
+  play.disabled = true;
+  play.textContent = '…';
+  const pending = playUrlPromise || preparePlayUrl(openVideo);
+  pending.then(url => {
+    if (!openVideo) return;
+    readyPlayUrl = url;
+    return startPreparedVideo(url);
+  }).catch(error => {
+    play.disabled = false;
+    play.textContent = '▶';
+    showStatus(error.message || 'Could not play video');
+  });
+}
+
+async function downloadUploadedVideo() {
+  if (!openVideo || !auth.currentUser) return;
+  const video = openVideo;
+  const button = document.getElementById('video-viewer-download');
+  button.disabled = true;
+  showStatus('Downloading…');
+  try {
+    const token = await auth.currentUser.getIdToken();
+    const file = await fetch(`${PARTY_PARK_API}/v1/videos/${encodeURIComponent(video.videoId)}/content?which=full`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (!file.ok) {
+      const body = await file.json().catch(() => ({}));
+      throw new Error(body.error || 'Could not download video');
+    }
+    const blob = await file.blob();
+    const link = document.createElement('a');
+    const url = URL.createObjectURL(blob);
+    link.href = url;
+    link.download = video.fileName || 'video.mp4';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    showStatus('Download started');
+  } catch (error) {
+    showStatus(error.message || 'Could not download video');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+document.getElementById('video-viewer-close').addEventListener('click', closeUploadedVideo);
+document.getElementById('video-viewer-play').addEventListener('click', () => {
+  playUploadedVideo().catch(error => showStatus(error.message || 'Could not play video'));
+});
+document.getElementById('video-viewer-download').addEventListener('click', () => {
+  downloadUploadedVideo().catch(error => showStatus(error.message || 'Could not download video'));
+});
+document.getElementById('video-viewer').addEventListener('click', event => {
+  if (event.target.id === 'video-viewer') closeUploadedVideo();
+});
 

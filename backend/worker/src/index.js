@@ -526,6 +526,12 @@ async function ensureVideoSchema(env) {
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL
   )`).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS video_play_tickets (
+    ticket TEXT PRIMARY KEY,
+    video_id TEXT NOT NULL,
+    owner_uid TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+  )`).run();
   videoSchemaReady = true;
 }
 
@@ -708,19 +714,66 @@ async function handleVideo(request, env, path) {
     return json({ ok: true });
   }
 
-  const content = path.match(/^\/v1\/videos\/([A-Za-z0-9_-]+)\/content$/);
-  if (content && request.method === "GET") {
+  const play = path.match(/^\/v1\/videos\/([A-Za-z0-9_-]+)\/play$/);
+  if (play && request.method === "POST") {
     const uid = await ownerUid(request, env);
     if (!uid) return fail("Owner authentication required", 401);
-    const which = new URL(request.url).searchParams.get("which") === "full" ? "full" : "preview";
+    await ensureVideoSchema(env);
+    const video = await env.DB.prepare("SELECT file_name,mime_type,drive_file_id,status FROM videos WHERE video_id=? AND owner_uid=?").bind(play[1], uid).first();
+    if (!video) return fail("Video not found", 404);
+    if (video.status !== "ready" || !video.drive_file_id) return fail("Video is not uploaded", 409);
+    const ticket = crypto.randomUUID().replace(/-/g, "");
+    const expiresAt = Date.now() + 15 * 60 * 1000;
+    await env.DB.prepare("INSERT INTO video_play_tickets(ticket,video_id,owner_uid,expires_at) VALUES(?,?,?,?)").bind(ticket, play[1], uid, expiresAt).run();
+    const origin = new URL(request.url).origin;
+    return json({
+      url: `${origin}/v1/videos/${encodeURIComponent(play[1])}/content?which=full&ticket=${ticket}`,
+      fileName: video.file_name,
+      mimeType: video.mime_type || "video/mp4",
+      expiresAt
+    });
+  }
+
+  const content = path.match(/^\/v1\/videos\/([A-Za-z0-9_-]+)\/content$/);
+  if (content && request.method === "GET") {
+    const url = new URL(request.url);
+    const which = url.searchParams.get("which") === "full" ? "full" : "preview";
+    const ticket = url.searchParams.get("ticket") || "";
+    let uid = null;
+    if (ticket && which === "full") {
+      await ensureVideoSchema(env);
+      const row = await env.DB.prepare("SELECT owner_uid,expires_at FROM video_play_tickets WHERE ticket=? AND video_id=?").bind(ticket, content[1]).first();
+      if (!row || Number(row.expires_at) <= Date.now()) return fail("Play link expired", 401);
+      uid = row.owner_uid;
+    } else {
+      uid = await ownerUid(request, env);
+    }
+    if (!uid) return fail("Owner authentication required", 401);
     const video = await env.DB.prepare("SELECT file_name,mime_type,preview_drive_file_id,drive_file_id,status FROM videos WHERE video_id=? AND owner_uid=?").bind(content[1], uid).first();
     if (!video) return fail("Video not found", 404);
     const fileId = which === "full" ? video.drive_file_id : video.preview_drive_file_id;
     if (!fileId) return fail(which === "full" ? "Video is not uploaded" : "Preview is not ready", 404);
-    const response = await driveFetch(env, "/files/" + encodeURIComponent(fileId) + "?alt=media");
-    if (!response.ok) return fail("Google Drive download failed", 502);
-    const type = which === "preview" ? "image/jpeg" : (video.mime_type || "video/mp4");
-    return new Response(response.body, { headers: { "content-type": type, "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(video.file_name)}`, "cache-control": "private, no-store" } });
+    const driveHeaders = {};
+    const range = request.headers.get("Range");
+    if (which === "full" && range) driveHeaders.Range = range;
+    const response = await driveFetch(env, "/files/" + encodeURIComponent(fileId) + "?alt=media", { headers: driveHeaders });
+    if (!response.ok && response.status !== 206) return fail("Google Drive download failed", 502);
+    if (which === "preview") {
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const gif = bytes.length > 5 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46;
+      return new Response(bytes, { headers: { "content-type": gif ? "image/gif" : "image/jpeg", "cache-control": "private, no-store" } });
+    }
+    const headers = new Headers({
+      "content-type": video.mime_type || "video/mp4",
+      "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(video.file_name)}`,
+      "accept-ranges": "bytes",
+      "cache-control": "private, no-store"
+    });
+    for (const name of ["content-length", "content-range"]) {
+      const value = response.headers.get(name);
+      if (value) headers.set(name, value);
+    }
+    return new Response(response.body, { status: response.status, headers });
   }
 
   return null;
@@ -730,6 +783,7 @@ async function cleanupVideoSessions(env) {
   try {
     await ensureVideoSchema(env);
     await env.DB.prepare("DELETE FROM video_upload_sessions WHERE expires_at<=?").bind(Date.now()).run();
+    await env.DB.prepare("DELETE FROM video_play_tickets WHERE expires_at<=?").bind(Date.now()).run();
   } catch (error) {
     console.error("Video session cleanup failed", error);
   }
