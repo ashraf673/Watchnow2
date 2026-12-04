@@ -1309,9 +1309,16 @@ function startPreparedVideo(url) {
   const play = document.getElementById('video-viewer-play');
   player.classList.remove('hidden');
   poster.classList.add('hidden');
-  play.classList.add('hidden');
-  if (player.src !== url) player.src = url;
-  return player.play();
+  if (player.getAttribute('src') !== url) player.src = url;
+  const attempt = player.play();
+  if (attempt && attempt.then) {
+    attempt.then(() => play.classList.add('hidden')).catch(() => {
+      play.disabled = false;
+      play.textContent = '▶';
+      play.classList.remove('hidden');
+    });
+  }
+  return attempt;
 }
 
 async function openUploadedVideo(video) {
@@ -1374,6 +1381,7 @@ function playUploadedVideo() {
   }).catch(error => {
     play.disabled = false;
     play.textContent = '▶';
+    if (error && error.name === 'NotAllowedError') return;
     showStatus(error.message || 'Could not play video');
   });
 }
