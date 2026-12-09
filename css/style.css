@@ -651,3 +651,41 @@ body {
 #video-viewer-poster.hidden { display: none !important; }
 .video-grid.list-view .video-deleted { height: 84px; }
 
+.device-settings {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  z-index: 20000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.device-settings.hidden { display: none; }
+
+.device-settings-card {
+  width: min(360px, 100%);
+  background: #1e293b;
+  border-radius: 16px;
+  padding: 18px;
+}
+
+.device-settings-card h3 {
+  margin: 0 0 14px;
+}
+
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 0;
+  border-top: 1px solid #334155;
+  font-size: 16px;
+}
+
+.switch-row input {
+  width: 22px;
+  height: 22px;
+}
+

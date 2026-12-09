@@ -435,6 +435,45 @@ function openDeviceDetails(device) {
   showScreen('details');
 }
 
+function deviceSwitches(deviceId) {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem('watchnow_device_switches_' + deviceId) || '{}') || {}; } catch (e) {}
+  return {
+    camera: saved.camera !== false,
+    mic: saved.mic !== false,
+    location: saved.location !== false
+  };
+}
+
+function saveDeviceSwitches(deviceId, switches) {
+  localStorage.setItem('watchnow_device_switches_' + deviceId, JSON.stringify(switches));
+}
+
+function openDeviceControlSettings() {
+  if (!currentDeviceId) return;
+  const panel = document.getElementById('device-control-settings');
+  const switches = deviceSwitches(currentDeviceId);
+  document.getElementById('switch-camera').checked = switches.camera;
+  document.getElementById('switch-mic').checked = switches.mic;
+  document.getElementById('switch-location').checked = switches.location;
+  panel.classList.remove('hidden');
+}
+
+document.getElementById('device-controls-settings-btn').addEventListener('click', openDeviceControlSettings);
+document.getElementById('device-control-settings-close').addEventListener('click', () => {
+  document.getElementById('device-control-settings').classList.add('hidden');
+});
+['switch-camera', 'switch-mic', 'switch-location'].forEach((id) => {
+  document.getElementById(id).addEventListener('change', () => {
+    if (!currentDeviceId) return;
+    saveDeviceSwitches(currentDeviceId, {
+      camera: document.getElementById('switch-camera').checked,
+      mic: document.getElementById('switch-mic').checked,
+      location: document.getElementById('switch-location').checked
+    });
+  });
+});
+
 document.getElementById('open-camera-btn').addEventListener('click', () => {
   if (currentDeviceId) openViewer(currentDeviceId, currentDeviceData?.name || 'Device');
 });
@@ -805,15 +844,31 @@ function showMediaOptions(item) {
 
 function showLocation(deviceId) {
   if (!currentUid) return;
-  database.ref(`users/${currentUid}/devices/${deviceId}/location`).once('value').then(snap => {
-    const loc = snap.val();
-    if (loc && loc.lat && loc.lng) {
-      const url = `https://www.google.com/maps?q=${loc.lat},${loc.lng}`;
-      window.open(url, '_blank');
-    } else {
-      showStatus('No location available yet');
+  if (!deviceSwitches(deviceId).location) {
+    showStatus('The location is turned off for this device');
+    return;
+  }
+  const started = Date.now();
+  showStatus('Getting location...');
+  const ref = database.ref(`users/${currentUid}/devices/${deviceId}/location`);
+  database.ref(`commands/${deviceId}`).push('locate').catch(() => {});
+  let settled = false;
+  const finish = (loc) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    ref.off('value', listener);
+    if (!loc) {
+      showStatus('Could not get a location');
+      return;
     }
-  }).catch(() => showStatus('Failed to load location'));
+    window.open(`https://www.google.com/maps?q=${loc.lat},${loc.lng}`, '_blank');
+  };
+  const listener = ref.on('value', (snap) => {
+    const loc = snap.val();
+    if (loc && loc.lat && loc.lng && Number(loc.timestamp) >= started - 2000) finish(loc);
+  });
+  const timer = setTimeout(() => finish(null), 20000);
 }
 
 function showDeviceMenu(deviceId, deviceName, isDisabled) {
@@ -876,6 +931,11 @@ function setDeviceDisabled(deviceId, disabled) {
 // =====================================================
 
 async function openViewer(deviceId, deviceName) {
+  const switches = deviceSwitches(deviceId);
+  if (!switches.camera && !switches.mic) {
+    showStatus('Camera and microphone are turned off for this device');
+    return;
+  }
   await stopViewer();
 
   currentDeviceId = deviceId;
@@ -885,10 +945,11 @@ async function openViewer(deviceId, deviceName) {
   noStream.innerHTML = '<p>Connecting to device...</p>';
   inboundStream = new MediaStream();
   pendingSenderCandidates = [];
-  cameraEnabled = true;
+  cameraEnabled = switches.camera;
 
   await database.ref(`signaling/${deviceId}`).remove();
-  await database.ref(`commands/${deviceId}`).push('start_stream');
+  const command = !switches.camera ? 'start_stream_audio' : (!switches.mic ? 'start_stream_video' : 'start_stream');
+  await database.ref(`commands/${deviceId}`).push(command);
   await new Promise(r => setTimeout(r, 600));
 
   await startWebRTC(deviceId);
@@ -1030,6 +1091,10 @@ document.getElementById('location-btn').addEventListener('click', () => {
   if (currentDeviceId) showLocation(currentDeviceId);
 });
 document.getElementById('camera-off-btn').addEventListener('click', () => {
+  if (!cameraEnabled && currentDeviceId && !deviceSwitches(currentDeviceId).camera) {
+    showStatus('The camera is turned off for this device');
+    return;
+  }
   cameraEnabled = !cameraEnabled;
   sendCommand(cameraEnabled ? 'camera_on' : 'camera_off');
 });
