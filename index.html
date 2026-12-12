@@ -83,6 +83,7 @@
           <button id="select-cloud-photos-btn" class="btn btn-secondary" type="button">Select</button>
           <button id="delete-selected-cloud-photos-btn" class="btn btn-secondary hidden" type="button" disabled>Delete</button>
           <button id="clear-all-cloud-photos-btn" class="btn btn-secondary" type="button">Clear all</button>
+          <button id="photos-log-btn" class="btn btn-secondary" type="button">Log</button>
           <button id="refresh-cloud-photos-btn" class="btn-icon" title="Refresh">🔄</button>
         </div>
       </header>
@@ -102,12 +103,27 @@
       <header class="app-header">
         <button id="videos-back-btn" class="btn-icon">←</button>
         <h2>Videos</h2>
+        <button id="videos-log-btn" class="btn btn-secondary" type="button">Log</button>
         <button id="videos-refresh-btn" class="btn-icon" type="button" title="Refresh">↻</button>
         <button id="videos-view-toggle-btn" class="btn-icon" type="button" title="Switch to list view">☷</button>
       </header>
       <div class="content">
         <p id="videos-status" style="color:#94a3b8;font-size:12px;">Videos recorded after Partypark was installed appear here.</p>
         <div id="videos-grid" class="media-grid video-grid"></div>
+      </div>
+    </div>
+
+    <div id="device-log-screen" class="screen hidden">
+      <header class="app-header">
+        <button id="device-log-back-btn" class="btn-icon" type="button">←</button>
+        <h2 id="device-log-title">Photo log</h2>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button id="device-log-clear-btn" class="btn btn-secondary" type="button">Clear</button>
+          <button id="device-log-refresh-btn" class="btn-icon" type="button" title="Refresh">↻</button>
+        </div>
+      </header>
+      <div class="content">
+        <pre id="device-log-text" style="margin:0;white-space:pre-wrap;word-break:break-word;color:#e2e8f0;font-size:12px;line-height:1.45;"></pre>
       </div>
     </div>
 

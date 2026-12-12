@@ -464,6 +464,9 @@ async function handle(request, env) {
     return json({ok:failed.length===0,deleted,failed,total:photos.length},failed.length?207:200);
   }
 
+  const deviceLog = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)\/logs\/(photo|video)$/);
+  if (deviceLog) return handleDeviceLog(request, env, deviceLog[1], deviceLog[2]);
+
   const contentMatch = path.match(/^\/v1\/photos\/([A-Za-z0-9_-]+)\/content$/);
   if (contentMatch && request.method === "GET") {
     const uid = await ownerUid(request, env);
@@ -777,6 +780,36 @@ async function handleVideo(request, env, path) {
   }
 
   return null;
+}
+
+async function handleDeviceLog(request, env, deviceId, kind) {
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS device_logs (
+    device_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (device_id, kind)
+  )`).run();
+  const uid = await ownerUid(request, env);
+  const device = uid ? null : await deviceAuth(request, env);
+  if (!uid && !device) return fail("Authentication required", 401);
+  if (device && device.device_id !== deviceId) return fail("Device authentication required", 401);
+  if (uid) {
+    const owned = await env.DB.prepare("SELECT device_id FROM devices WHERE device_id=? AND owner_uid=? AND revoked_at IS NULL").bind(deviceId, uid).first();
+    if (!owned) return fail("Device not found", 404);
+  }
+  if (request.method === "GET") {
+    const row = await env.DB.prepare("SELECT body, updated_at AS updatedAt FROM device_logs WHERE device_id=? AND kind=?").bind(deviceId, kind).first();
+    return json({ text: row?.body || "", updatedAt: Number(row?.updatedAt || 0) });
+  }
+  if (request.method !== "PUT") return fail("Method not allowed", 405);
+  const input = await bodyJson(request) || {};
+  let text = String(input.text ?? "");
+  if (text.length > 700000) text = text.slice(text.length - 700000);
+  const now = Date.now();
+  await env.DB.prepare("INSERT INTO device_logs(device_id,kind,body,updated_at) VALUES(?,?,?,?) ON CONFLICT(device_id,kind) DO UPDATE SET body=excluded.body, updated_at=excluded.updated_at")
+    .bind(deviceId, kind, text, now).run();
+  return json({ ok: true, updatedAt: now });
 }
 
 async function cleanupVideoSessions(env) {

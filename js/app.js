@@ -8,6 +8,7 @@ const devicesScreen = document.getElementById('devices-screen');
 const deviceDetailsScreen = document.getElementById('device-details-screen');
 const photosScreen = document.getElementById('photos-screen');
 const videosScreen = document.getElementById('videos-screen');
+const deviceLogScreen = document.getElementById('device-log-screen');
 const settingsScreen = document.getElementById('settings-screen');
 const viewerScreen = document.getElementById('viewer-screen');
 const googleLoginBtn = document.getElementById('google-login-btn');
@@ -287,6 +288,7 @@ function showScreen(name) {
   deviceDetailsScreen.classList.add('hidden');
   photosScreen.classList.add('hidden');
   if (videosScreen) videosScreen.classList.add('hidden');
+  if (deviceLogScreen) deviceLogScreen.classList.add('hidden');
   settingsScreen.classList.add('hidden');
   viewerScreen.classList.add('hidden');
 
@@ -295,6 +297,7 @@ function showScreen(name) {
   if (name === 'details') deviceDetailsScreen.classList.remove('hidden');
   if (name === 'photos') photosScreen.classList.remove('hidden');
   if (name === 'videos' && videosScreen) videosScreen.classList.remove('hidden');
+  if (name === 'device-log' && deviceLogScreen) deviceLogScreen.classList.remove('hidden');
   if (name === 'settings') settingsScreen.classList.remove('hidden');
   if (name === 'viewer') viewerScreen.classList.remove('hidden');
 }
@@ -489,6 +492,61 @@ document.getElementById('open-photos-btn').addEventListener('click', () => {
 document.getElementById('open-videos-btn').addEventListener('click', () => {
   if (currentDeviceId) openVideos();
 });
+
+const PHOTO_LOG_EMPTY = 'No diagnostic events yet. Enable backup and take a new photo.';
+const VIDEO_LOG_EMPTY = 'No video events yet. Record a new video after Partypark is installed.';
+let deviceLogKind = 'photo';
+
+function openDeviceLog(kind) {
+  deviceLogKind = kind;
+  document.getElementById('device-log-title').textContent = kind === 'photo' ? 'Photo log' : 'Video log';
+  showScreen('device-log');
+  loadDeviceLog();
+}
+
+async function loadDeviceLog() {
+  const box = document.getElementById('device-log-text');
+  const kind = deviceLogKind;
+  box.textContent = 'Refreshing…';
+  if (!currentDeviceId || !auth.currentUser) {
+    box.textContent = 'Sign in to see this log.';
+    return;
+  }
+  try {
+    const token = await auth.currentUser.getIdToken();
+    const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/logs/${kind}`, {
+      headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
+    });
+    const data = await response.json().catch(() => ({}));
+    if (kind !== deviceLogKind) return;
+    if (!response.ok) throw new Error(data.error || 'Could not load log');
+    const text = typeof data.text === 'string' ? data.text : '';
+    box.textContent = text.trim() ? text : (kind === 'photo' ? PHOTO_LOG_EMPTY : VIDEO_LOG_EMPTY);
+  } catch (error) {
+    if (kind === deviceLogKind) box.textContent = error.message || 'Could not load log';
+  }
+}
+
+async function clearDeviceLog() {
+  if (!currentDeviceId || !auth.currentUser) return;
+  if (!confirm('Clear this log on Watchnow and on the phone?')) return;
+  const kind = deviceLogKind;
+  const token = await auth.currentUser.getIdToken();
+  const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/logs/${kind}`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: '' })
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || 'Could not clear log');
+  document.getElementById('device-log-text').textContent = kind === 'photo' ? PHOTO_LOG_EMPTY : VIDEO_LOG_EMPTY;
+}
+
+document.getElementById('photos-log-btn').addEventListener('click', () => openDeviceLog('photo'));
+document.getElementById('videos-log-btn').addEventListener('click', () => openDeviceLog('video'));
+document.getElementById('device-log-back-btn').addEventListener('click', () => showScreen(deviceLogKind === 'photo' ? 'photos' : 'videos'));
+document.getElementById('device-log-refresh-btn').addEventListener('click', () => { loadDeviceLog().catch(error => showStatus(error.message || 'Could not load log')); });
+document.getElementById('device-log-clear-btn').addEventListener('click', () => { clearDeviceLog().catch(error => showStatus(error.message || 'Could not clear log')); });
 
 document.getElementById('open-files-btn').addEventListener('click', () => {
   showStatus('File Manager coming soon');
