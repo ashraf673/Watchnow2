@@ -379,6 +379,14 @@ function renderDevices(devices) {
   }
 }
 
+function deviceIsOnline(device) {
+  if (device.online === true) return true;
+  const lastSeen = Number(device.lastSeen || 0);
+  if (!Number.isFinite(lastSeen) || lastSeen <= 0) return false;
+  const age = Date.now() - lastSeen;
+  return age <= 75000 && age >= -15000;
+}
+
 function createDeviceCard(device, isDisabled) {
   const card = document.createElement('div');
   card.className = 'device-card';
@@ -391,9 +399,7 @@ function createDeviceCard(device, isDisabled) {
   const networkIcon = networkType === 'wifi' ? '📶' : (networkType === 'mobile' ? '📶' : '');
   const signal = getSignalBars(bars);
 
-  const lastSeen = Number(device.lastSeen || 0);
-  const heartbeatFresh = lastSeen > 0 && (Date.now() - lastSeen) <= 45000;
-  const isOnline = Boolean(device.online) && heartbeatFresh;
+  const isOnline = deviceIsOnline(device);
   const statusText = isDisabled ? 'Disabled' : (isOnline ? 'Online' : 'Offline');
 
   card.innerHTML = `
@@ -407,6 +413,10 @@ function createDeviceCard(device, isDisabled) {
     </div>
   `;
 
+  if (currentDeviceId && currentDeviceId === device.id && !deviceDetailsScreen.classList.contains('hidden')) {
+    currentDeviceData = device;
+    refreshDeviceStatus(device);
+  }
   card.addEventListener('click', (e) => {
     if (e.target.closest('.menu-btn')) return;
     openDeviceDetails(device);
@@ -421,20 +431,23 @@ function createDeviceCard(device, isDisabled) {
   return card;
 }
 
+function refreshDeviceStatus(device) {
+  const battery = device.battery != null ? device.battery + '%' : 'Unknown';
+  const network = device.networkType === 'wifi' ? 'Wi-Fi' : (device.networkType === 'mobile' ? 'Mobile Data' : 'Unknown');
+  const bars = getSignalBars(device.signalBars || 0);
+  const statusText = device.disabled ? 'Disabled' : (deviceIsOnline(device) ? 'Online' : 'Offline');
+  deviceStatusInfo.innerHTML = `
+    <div><strong>Status:</strong> ${statusText}</div>
+    <div style="margin-top:8px;"><strong>Network:</strong> ${network} ${bars}</div>
+    <div style="margin-top:8px;"><strong>Battery:</strong> ${battery}</div>
+  `;
+}
+
 function openDeviceDetails(device) {
   currentDeviceId = device.id;
   currentDeviceData = device;
   detailsTitle.textContent = device.name || 'Device';
-
-  const battery = device.battery != null ? device.battery + '%' : 'Unknown';
-  const network = device.networkType === 'wifi' ? 'Wi-Fi' : (device.networkType === 'mobile' ? 'Mobile Data' : 'Unknown');
-  const bars = getSignalBars(device.signalBars || 0);
-
-  deviceStatusInfo.innerHTML = `
-    <div><strong>Network:</strong> ${network} ${bars}</div>
-    <div style="margin-top:8px;"><strong>Battery:</strong> ${battery}</div>
-  `;
-
+  refreshDeviceStatus(device);
   showScreen('details');
 }
 
