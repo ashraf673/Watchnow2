@@ -1150,14 +1150,70 @@ async function stopViewer() {
   }
 
   remoteVideo.srcObject = null;
+  remoteVideo.controls = false;
+  remoteVideo.removeAttribute('autopictureinpicture');
+  if (document.pictureInPictureElement === remoteVideo) {
+    document.exitPictureInPicture().catch(() => {});
+  }
+  if (document.fullscreenElement === remoteVideo) {
+    document.exitFullscreen().catch(() => {});
+  }
   inboundStream = null;
   pendingSenderCandidates = [];
   noStream.style.display = 'flex';
   noStream.innerHTML = '<p>Disconnected</p>';
 }
 
+function liveViewReady() {
+  const stream = remoteVideo.srcObject;
+  return !!(stream && stream.getTracks && stream.getTracks().some(track => track.readyState === 'live'));
+}
+
+async function openLivePlayer() {
+  if (!liveViewReady()) {
+    showStatus('Wait until the live view starts');
+    return;
+  }
+  remoteVideo.controls = true;
+  remoteVideo.disablePictureInPicture = false;
+  remoteVideo.setAttribute('autopictureinpicture', '');
+  try { await remoteVideo.play(); } catch (e) {}
+  if (navigator.mediaSession) {
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: viewerTitle.textContent || 'Live view',
+        artist: 'Watchnow'
+      });
+      navigator.mediaSession.playbackState = 'playing';
+      navigator.mediaSession.setActionHandler('enterpictureinpicture', async () => {
+        if (document.pictureInPictureElement || !remoteVideo.requestPictureInPicture) return;
+        await remoteVideo.requestPictureInPicture();
+      });
+    } catch (e) {}
+  }
+  if (remoteVideo.requestFullscreen) {
+    await remoteVideo.requestFullscreen();
+  } else if (remoteVideo.webkitEnterFullscreen) {
+    remoteVideo.webkitEnterFullscreen();
+  } else if (document.pictureInPictureEnabled && remoteVideo.requestPictureInPicture) {
+    await remoteVideo.requestPictureInPicture();
+  } else {
+    showStatus('This browser cannot open the live player');
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'hidden') return;
+  if (!liveViewReady() || document.pictureInPictureElement) return;
+  if (!remoteVideo.hasAttribute('autopictureinpicture') || !remoteVideo.requestPictureInPicture) return;
+  remoteVideo.requestPictureInPicture().catch(() => {});
+});
+
 document.getElementById('switch-camera-btn').addEventListener('click', () => sendCommand('switch_camera'));
 document.getElementById('flashlight-btn').addEventListener('click', () => sendCommand('flashlight'));
+document.getElementById('live-fullscreen-btn').addEventListener('click', () => {
+  openLivePlayer().catch(() => showStatus('Could not open the live player'));
+});
 document.getElementById('location-btn').addEventListener('click', () => {
   if (currentDeviceId) showLocation(currentDeviceId);
 });

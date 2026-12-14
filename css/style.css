@@ -386,6 +386,10 @@ body {
 .control-btn.danger {
   background: var(--danger);
 }
+
+#live-fullscreen-btn svg {
+  display: block;
+}
 /* Cloud photo grid/list and full-screen gallery */
 .cloud-photo-card {
   position: relative;
