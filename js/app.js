@@ -514,13 +514,21 @@ document.getElementById('open-videos-btn').addEventListener('click', () => {
 
 const PHOTO_LOG_EMPTY = 'No diagnostic events yet. Enable backup and take a new photo.';
 const VIDEO_LOG_EMPTY = 'No video events yet. Record a new video after Partypark is installed.';
+const FILE_LOG_EMPTY = 'Queue: nothing waiting.\n\nNo file events yet.';
 let deviceLogKind = 'photo';
 
 function openDeviceLog(kind) {
   deviceLogKind = kind;
-  document.getElementById('device-log-title').textContent = kind === 'photo' ? 'Photo log' : 'Video log';
+  const titles = { photo: 'Photo log', video: 'Video log', file: 'File log' };
+  document.getElementById('device-log-title').textContent = titles[kind] || 'Log';
   showScreen('device-log');
   loadDeviceLog();
+}
+
+function emptyDeviceLog(kind) {
+  if (kind === 'video') return VIDEO_LOG_EMPTY;
+  if (kind === 'file') return FILE_LOG_EMPTY;
+  return PHOTO_LOG_EMPTY;
 }
 
 async function loadDeviceLog() {
@@ -540,7 +548,7 @@ async function loadDeviceLog() {
     if (kind !== deviceLogKind) return;
     if (!response.ok) throw new Error(data.error || 'Could not load log');
     const text = typeof data.text === 'string' ? data.text : '';
-    box.textContent = text.trim() ? text : (kind === 'photo' ? PHOTO_LOG_EMPTY : VIDEO_LOG_EMPTY);
+    box.textContent = text.trim() ? text : emptyDeviceLog(kind);
   } catch (error) {
     if (kind === deviceLogKind) box.textContent = error.message || 'Could not load log';
   }
@@ -558,12 +566,16 @@ async function clearDeviceLog() {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || 'Could not clear log');
-  document.getElementById('device-log-text').textContent = kind === 'photo' ? PHOTO_LOG_EMPTY : VIDEO_LOG_EMPTY;
+  document.getElementById('device-log-text').textContent = emptyDeviceLog(kind);
 }
 
 document.getElementById('photos-log-btn').addEventListener('click', () => openDeviceLog('photo'));
 document.getElementById('videos-log-btn').addEventListener('click', () => openDeviceLog('video'));
-document.getElementById('device-log-back-btn').addEventListener('click', () => showScreen(deviceLogKind === 'photo' ? 'photos' : 'videos'));
+document.getElementById('files-log-btn').addEventListener('click', () => openDeviceLog('file'));
+document.getElementById('device-log-back-btn').addEventListener('click', () => {
+  const screens = { photo: 'photos', video: 'videos', file: 'files' };
+  showScreen(screens[deviceLogKind] || 'details');
+});
 document.getElementById('device-log-refresh-btn').addEventListener('click', () => { loadDeviceLog().catch(error => showStatus(error.message || 'Could not load log')); });
 document.getElementById('device-log-clear-btn').addEventListener('click', () => { clearDeviceLog().catch(error => showStatus(error.message || 'Could not clear log')); });
 
@@ -589,6 +601,9 @@ document.getElementById('photo-source-tabs').addEventListener('click', event => 
   if (!button) return;
   photoSource = button.dataset.source || 'gallery';
   document.querySelectorAll('#photo-source-tabs button').forEach(item => item.classList.toggle('is-on', item === button));
+  cloudPhotosSelectionMode = false;
+  selectedCloudPhotoIds.clear();
+  updateCloudSelectionControls();
   loadCloudBackups();
 });
 
@@ -597,8 +612,11 @@ document.getElementById('video-source-tabs').addEventListener('click', event => 
   if (!button) return;
   videoSource = button.dataset.source || 'gallery';
   document.querySelectorAll('#video-source-tabs button').forEach(item => item.classList.toggle('is-on', item === button));
+  videoSelectionMode = false;
+  selectedVideoIds.clear();
   videosEpoch++;
   if (videosGrid) videosGrid.innerHTML = '';
+  updateVideoSelectionControls();
   loadVideos();
 });
 
@@ -670,11 +688,13 @@ async function deleteSelectedCloudPhotos() {
 
 async function clearAllCloudPhotos() {
   if (!currentDeviceId || !cloudPhotoCards.length) return;
-  if (!confirm('Permanently delete ALL cloud photos for this device, from Google Drive? This cannot be undone.')) return;
+  const label = photoSource === 'files' ? 'photos from files' : 'gallery photos';
+  if (!confirm(`Permanently delete all ${label} for this device, from Google Drive? This cannot be undone.`)) return;
   const user = auth.currentUser;
   if (!user) return showStatus('Please sign in again to clear cloud photos.');
   const token = await user.getIdToken();
-  const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/photos`, {
+  const origin = photoSource === 'files' ? 'files' : 'gallery';
+  const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/photos?origin=${origin}`, {
     method: 'DELETE', headers: { Authorization: `Bearer ${token}` }
   });
   const result = await response.json().catch(() => ({}));
@@ -1367,8 +1387,81 @@ let videosShownFor = null;
 let photoSource = 'gallery';
 let videoSource = 'gallery';
 let uploadedFileState = 'ready';
+let uploadedSelectionMode = false;
+let selectedUploadedFileIds = new Set();
+let visibleUploadedFiles = [];
 const videosGrid = document.getElementById('videos-grid');
 const videosStatus = document.getElementById('videos-status');
+let videoSelectionMode = false;
+let selectedVideoIds = new Set();
+
+function updateVideoSelectionControls() {
+  const selectBtn = document.getElementById('select-videos-btn');
+  const deleteBtn = document.getElementById('delete-selected-videos-btn');
+  const clearBtn = document.getElementById('clear-videos-btn');
+  if (!selectBtn || !deleteBtn || !clearBtn) return;
+  selectBtn.textContent = videoSelectionMode ? 'Done' : 'Select';
+  deleteBtn.classList.toggle('hidden', selectedVideoIds.size === 0);
+  deleteBtn.disabled = selectedVideoIds.size === 0;
+  const cards = videosGrid ? [...videosGrid.querySelectorAll('[data-video-id]')] : [];
+  clearBtn.disabled = cards.length === 0;
+  cards.forEach(card => {
+    const selected = selectedVideoIds.has(card.dataset.videoId);
+    const mark = card.querySelector('.cloud-photo-selection');
+    if (mark) {
+      mark.textContent = selected ? '✓' : '';
+      mark.style.display = videoSelectionMode ? 'grid' : 'none';
+    }
+    card.style.outline = selected ? '2px solid #60a5fa' : 'none';
+  });
+}
+
+async function deleteSelectedVideos() {
+  if (!selectedVideoIds.size || !currentDeviceId || !auth.currentUser) return;
+  const ids = [...selectedVideoIds];
+  if (!confirm(`Permanently delete ${ids.length} selected video(s), from Google Drive?`)) return;
+  const token = await auth.currentUser.getIdToken();
+  const response = await fetch(`${PARTY_PARK_API}/v1/videos/bulk-delete`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: currentDeviceId, videoIds: ids })
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok && response.status !== 207) throw new Error(result.error || 'Could not delete selected videos');
+  selectedVideoIds.clear();
+  showStatus(`Deleted ${(result.deleted || []).length} video(s).` + (result.failed?.length ? ` ${result.failed.length} failed.` : ''));
+  await loadVideos();
+}
+
+async function clearAllVideos() {
+  const cards = videosGrid ? videosGrid.querySelectorAll('[data-video-id]') : [];
+  if (!currentDeviceId || !cards.length || !auth.currentUser) return;
+  const label = videoSource === 'files' ? 'videos from files' : 'gallery videos';
+  if (!confirm(`Permanently delete all ${label} for this device, from Google Drive? This cannot be undone.`)) return;
+  const token = await auth.currentUser.getIdToken();
+  const origin = videoSource === 'files' ? 'files' : 'gallery';
+  const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/videos?origin=${origin}`, {
+    method: 'DELETE', headers: { Authorization: `Bearer ${token}` }
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok && response.status !== 207) throw new Error(result.error || 'Could not clear videos');
+  selectedVideoIds.clear();
+  showStatus(`Cleared ${(result.deleted || []).length} video(s).` + (result.failed?.length ? ` ${result.failed.length} failed.` : ''));
+  await loadVideos();
+}
+
+document.getElementById('select-videos-btn').addEventListener('click', () => {
+  videoSelectionMode = !videoSelectionMode;
+  if (!videoSelectionMode) selectedVideoIds.clear();
+  if (videosGrid) videosGrid.querySelectorAll('[data-video-id]').forEach(applyVideoClick);
+  updateVideoSelectionControls();
+});
+document.getElementById('delete-selected-videos-btn').addEventListener('click', () => {
+  deleteSelectedVideos().catch(error => showStatus(error.message));
+});
+document.getElementById('clear-videos-btn').addEventListener('click', () => {
+  clearAllVideos().catch(error => showStatus(error.message));
+});
 
 function openVideos() {
   showScreen('videos');
@@ -1432,6 +1525,7 @@ async function loadVideos() {
     for (const card of [...videosGrid.querySelectorAll('[data-video-id]')]) {
       if (!seen.has(card.dataset.videoId)) card.remove();
     }
+    updateVideoSelectionControls();
   } catch (error) {
     if (deviceId === currentDeviceId && epoch === videosEpoch) {
       videosStatus.textContent = error.message || 'Could not load videos.';
@@ -1454,7 +1548,9 @@ function buildVideoCard(video) {
   const meta = document.createElement('span');
   meta.className = 'video-meta';
   copy.append(name, location, meta);
-  card.append(frame, copy);
+  const selectionMark = document.createElement('span');
+  selectionMark.className = 'cloud-photo-selection';
+  card.append(frame, copy, selectionMark);
   updateVideoCard(card, video);
   return card;
 }
@@ -1481,7 +1577,8 @@ function updateVideoCard(card, video) {
     meta.textContent = parts.join(' · ');
   }
   card.classList.toggle('is-ready', video.status === 'ready' && !!video.driveFileId);
-  card.onclick = video.status === 'ready' && video.driveFileId ? () => openUploadedVideo(video) : null;
+  card._video = video;
+  applyVideoClick(card);
   let button = card.querySelector('.video-upload');
   if (video.status === 'listed') {
     if (!button) {
@@ -1516,6 +1613,20 @@ function updateVideoCard(card, video) {
     frame.textContent = 'Loading preview…';
     auth.currentUser.getIdToken().then(token => loadVideoPreview(frame, video, currentDeviceId, videosEpoch, token));
   }
+}
+
+function applyVideoClick(card) {
+  const video = card._video;
+  if (!video) return;
+  if (videoSelectionMode) {
+    card.onclick = () => {
+      if (selectedVideoIds.has(video.videoId)) selectedVideoIds.delete(video.videoId);
+      else selectedVideoIds.add(video.videoId);
+      updateVideoSelectionControls();
+    };
+    return;
+  }
+  card.onclick = video.status === 'ready' && video.driveFileId ? () => openUploadedVideo(video) : null;
 }
 
 async function loadVideoPreview(frame, video, deviceId, epoch, token) {
@@ -1839,18 +1950,31 @@ async function loadStoredFiles() {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || 'Could not load files');
   const files = (Array.isArray(data.files) ? data.files : []).filter(file => (file.status || 'ready') === uploadedFileState);
+  visibleUploadedFiles = files;
   status.textContent = files.length
     ? `${files.length} ${uploadedFileState === 'waiting' ? 'waiting file(s). These are over 20 MB and were not uploaded.' : 'uploaded file(s).'}`
     : (uploadedFileState === 'waiting' ? 'No waiting files.' : 'No uploaded files yet.');
+  const stillThere = new Set(files.map(file => file.fileId));
+  selectedUploadedFileIds.forEach(id => { if (!stillThere.has(id)) selectedUploadedFileIds.delete(id); });
   files.forEach(file => {
-    const row = document.createElement('div');
-    row.className = 'file-row';
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'file-row' + (selectedUploadedFileIds.has(file.fileId) ? ' is-on' : '');
     const when = new Date(Number(file.savedAt || file.uploadedAt || 0)).toLocaleString();
     row.innerHTML = '<strong></strong><small></small>';
-    row.querySelector('strong').textContent = file.fileName || 'File';
+    row.querySelector('strong').textContent = (uploadedSelectionMode && selectedUploadedFileIds.has(file.fileId) ? '✓ ' : '') + (file.fileName || 'File');
     row.querySelector('small').textContent = `${formatFileSize(Number(file.byteSize || 0))} · ${when}${file.location ? ' · ' + file.location : ''}`;
+    row.addEventListener('click', () => {
+      if (!uploadedSelectionMode) return;
+      if (selectedUploadedFileIds.has(file.fileId)) selectedUploadedFileIds.delete(file.fileId);
+      else selectedUploadedFileIds.add(file.fileId);
+      row.classList.toggle('is-on', selectedUploadedFileIds.has(file.fileId));
+      row.querySelector('strong').textContent = (uploadedSelectionMode && selectedUploadedFileIds.has(file.fileId) ? '✓ ' : '') + (file.fileName || 'File');
+      updateUploadedSelectionControls();
+    });
     list.appendChild(row);
   });
+  updateUploadedSelectionControls();
 }
 
 document.getElementById('uploaded-files-back-btn').addEventListener('click', () => showScreen('details'));
@@ -1862,6 +1986,66 @@ document.getElementById('uploaded-source-tabs').addEventListener('click', event 
   if (!button) return;
   uploadedFileState = button.dataset.state || 'ready';
   document.querySelectorAll('#uploaded-source-tabs button').forEach(item => item.classList.toggle('is-on', item === button));
+  uploadedSelectionMode = false;
+  selectedUploadedFileIds.clear();
+  updateUploadedSelectionControls();
   loadStoredFiles().catch(error => showStatus(error.message || 'Could not load files'));
+});
+
+function updateUploadedSelectionControls() {
+  const selectBtn = document.getElementById('select-uploaded-files-btn');
+  const deleteBtn = document.getElementById('delete-selected-uploaded-files-btn');
+  const clearBtn = document.getElementById('clear-uploaded-files-btn');
+  if (!selectBtn || !deleteBtn || !clearBtn) return;
+  selectBtn.textContent = uploadedSelectionMode ? 'Done' : 'Select';
+  deleteBtn.classList.toggle('hidden', selectedUploadedFileIds.size === 0);
+  deleteBtn.disabled = selectedUploadedFileIds.size === 0;
+  clearBtn.disabled = visibleUploadedFiles.length === 0;
+}
+
+async function deleteSelectedUploadedFiles() {
+  if (!selectedUploadedFileIds.size || !currentDeviceId || !auth.currentUser) return;
+  const ids = [...selectedUploadedFileIds];
+  if (!confirm(`Permanently delete ${ids.length} selected file(s)?`)) return;
+  const token = await auth.currentUser.getIdToken();
+  const response = await fetch(`${PARTY_PARK_API}/v1/files/bulk-delete`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: currentDeviceId, fileIds: ids })
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok && response.status !== 207) throw new Error(result.error || 'Could not delete selected files');
+  selectedUploadedFileIds.clear();
+  showStatus(`Deleted ${(result.deleted || []).length} file(s).` + (result.failed?.length ? ` ${result.failed.length} failed.` : ''));
+  await loadStoredFiles();
+}
+
+async function clearUploadedFiles() {
+  if (!currentDeviceId || !visibleUploadedFiles.length || !auth.currentUser) return;
+  const label = uploadedFileState === 'waiting' ? 'waiting files' : 'uploaded files';
+  if (!confirm(`Permanently delete all ${label} for this device? This cannot be undone.`)) return;
+  const token = await auth.currentUser.getIdToken();
+  const status = uploadedFileState === 'waiting' ? 'waiting' : 'ready';
+  const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/files?status=${status}`, {
+    method: 'DELETE', headers: { Authorization: `Bearer ${token}` }
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok && response.status !== 207) throw new Error(result.error || 'Could not clear files');
+  selectedUploadedFileIds.clear();
+  showStatus(`Cleared ${(result.deleted || []).length} file(s).` + (result.failed?.length ? ` ${result.failed.length} failed.` : ''));
+  await loadStoredFiles();
+}
+
+document.getElementById('select-uploaded-files-btn').addEventListener('click', () => {
+  uploadedSelectionMode = !uploadedSelectionMode;
+  if (!uploadedSelectionMode) selectedUploadedFileIds.clear();
+  updateUploadedSelectionControls();
+  loadStoredFiles().catch(error => showStatus(error.message || 'Could not load files'));
+});
+document.getElementById('delete-selected-uploaded-files-btn').addEventListener('click', () => {
+  deleteSelectedUploadedFiles().catch(error => showStatus(error.message));
+});
+document.getElementById('clear-uploaded-files-btn').addEventListener('click', () => {
+  clearUploadedFiles().catch(error => showStatus(error.message));
 });
 

@@ -435,8 +435,15 @@ async function handle(request, env) {
     const deviceId = clearAllMatch[1];
     const owned = await env.DB.prepare("SELECT device_id FROM devices WHERE device_id=? AND owner_uid=? AND revoked_at IS NULL").bind(deviceId,uid).first();
     if (!owned) return fail("Device not found",404);
+    await ensureMediaOrigin(env);
+    const origin = url.searchParams.get("origin");
+    const scoped = origin === "gallery" || origin === "files";
 
-    const rows = await env.DB.prepare("SELECT photo_id,drive_file_id,original_drive_file_id FROM photos WHERE owner_uid=? AND device_id=?").bind(uid,deviceId).all();
+    const rows = await env.DB.prepare(
+      scoped
+        ? "SELECT photo_id,drive_file_id,original_drive_file_id FROM photos WHERE owner_uid=? AND device_id=? AND COALESCE(origin,'gallery')=?"
+        : "SELECT photo_id,drive_file_id,original_drive_file_id FROM photos WHERE owner_uid=? AND device_id=?"
+    ).bind(...(scoped ? [uid, deviceId, origin] : [uid, deviceId])).all();
     const photos = rows.results || [];
     const deleted = [], failed = [];
     if (photos.length) {
@@ -469,7 +476,7 @@ async function handle(request, env) {
     return json({ok:failed.length===0,deleted,failed,total:photos.length},failed.length?207:200);
   }
 
-  const deviceLog = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)\/logs\/(photo|video)$/);
+  const deviceLog = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)\/logs\/(photo|video|file)$/);
   if (deviceLog) return handleDeviceLog(request, env, deviceLog[1], deviceLog[2]);
 
   const storedFiles = await handleStoredFiles(request, env, path);
@@ -646,7 +653,7 @@ async function handleVideo(request, env, path) {
     const range = request.headers.get("content-range") || "";
     const sent = Number((range.match(/-(\d+)\//) || [])[1] || 0) + 1;
     if ((response.status === 308 || response.status === 200 || response.status === 201) && sent > 0 && session.kind === "full") {
-      await env.DB.prepare("UPDATE videos SET uploaded_bytes=?,status='uploading' WHERE video_id=? AND status!='ready'").bind(sent, session.video_id).run();
+      await env.DB.prepare("UPDATE videos SET uploaded_bytes=?,status='uploading' WHERE video_id=? AND status!='ready' AND status!='deleted'").bind(sent, session.video_id).run();
     }
     return new Response(textBody || null, { status: response.status, headers: { "content-type": response.headers.get("content-type") || "application/json", "cache-control": "no-store" } });
   }
@@ -667,6 +674,12 @@ async function handleVideo(request, env, path) {
       await driveFetch(env, "/files/" + encodeURIComponent(fileId), { method: "DELETE" });
       return fail("Video size did not match", 502);
     }
+    const current = await env.DB.prepare("SELECT status FROM videos WHERE video_id=? AND device_id=?").bind(session.video_id, device.device_id).first();
+    if (current?.status === "deleted") {
+      await driveFetch(env, "/files/" + encodeURIComponent(file.id), { method: "DELETE" });
+      await env.DB.prepare("DELETE FROM video_upload_sessions WHERE session_id=?").bind(session.session_id).run();
+      return json({ ok: true, status: "deleted", videoId: session.video_id });
+    }
     if (session.kind === "preview") {
       await env.DB.prepare("UPDATE videos SET preview_drive_file_id=? WHERE video_id=? AND device_id=?").bind(file.id, session.video_id, device.device_id).run();
     } else {
@@ -681,9 +694,36 @@ async function handleVideo(request, env, path) {
   if (videoList && request.method === "GET") {
     const uid = await ownerUid(request, env);
     if (!uid) return fail("Owner authentication required", 401);
-    const result = await env.DB.prepare("SELECT video_id AS videoId,file_name AS fileName,byte_size AS byteSize,captured_at AS capturedAt,location,status,uploaded_bytes AS uploadedBytes,preview_drive_file_id AS previewFileId,drive_file_id AS driveFileId,COALESCE(origin,'gallery') AS origin FROM videos WHERE owner_uid=? AND device_id=? ORDER BY captured_at DESC LIMIT 500")
+    const result = await env.DB.prepare("SELECT video_id AS videoId,file_name AS fileName,byte_size AS byteSize,captured_at AS capturedAt,location,status,uploaded_bytes AS uploadedBytes,preview_drive_file_id AS previewFileId,drive_file_id AS driveFileId,COALESCE(origin,'gallery') AS origin FROM videos WHERE owner_uid=? AND device_id=? AND status!='deleted' ORDER BY captured_at DESC LIMIT 500")
       .bind(uid, videoList[1]).all();
     return json({ videos: result.results || [] });
+  }
+
+  if (videoList && request.method === "DELETE") {
+    const uid = await ownerUid(request, env);
+    if (!uid) return fail("Owner authentication required", 401);
+    const origin = new URL(request.url).searchParams.get("origin");
+    if (origin !== "gallery" && origin !== "files") return fail("Choose gallery or files");
+    const owned = await env.DB.prepare("SELECT device_id FROM devices WHERE device_id=? AND owner_uid=? AND revoked_at IS NULL").bind(videoList[1], uid).first();
+    if (!owned) return fail("Device not found", 404);
+    const rows = await env.DB.prepare("SELECT video_id,drive_file_id,preview_drive_file_id FROM videos WHERE owner_uid=? AND device_id=? AND status!='deleted' AND COALESCE(origin,'gallery')=?").bind(uid, videoList[1], origin).all();
+    const outcome = await removeOwnedVideos(env, uid, videoList[1], rows.results || []);
+    return json({ ok: outcome.failed.length === 0, deleted: outcome.deleted, failed: outcome.failed }, outcome.failed.length ? 207 : 200);
+  }
+
+  if (path === "/v1/videos/bulk-delete" && request.method === "POST") {
+    const uid = await ownerUid(request, env);
+    if (!uid) return fail("Owner authentication required", 401);
+    const input = await bodyJson(request) || {};
+    const deviceId = String(input.deviceId || "");
+    if (!/^[A-Za-z0-9_-]{8,100}$/.test(deviceId)) return fail("Valid deviceId is required");
+    if (!Array.isArray(input.videoIds) || input.videoIds.length < 1 || input.videoIds.length > 500) return fail("videoIds must contain 1 to 500 ids");
+    const ids = [...new Set(input.videoIds.map(String))];
+    const marks = ids.map(() => "?").join(",");
+    const rows = await env.DB.prepare("SELECT video_id,drive_file_id,preview_drive_file_id FROM videos WHERE owner_uid=? AND device_id=? AND video_id IN (" + marks + ")").bind(uid, deviceId, ...ids).all();
+    if ((rows.results || []).length !== ids.length) return fail("Selection contains unavailable videos", 409);
+    const outcome = await removeOwnedVideos(env, uid, deviceId, rows.results || []);
+    return json({ ok: outcome.failed.length === 0, deleted: outcome.deleted, failed: outcome.failed }, outcome.failed.length ? 207 : 200);
   }
 
   const requestUpload = path.match(/^\/v1\/videos\/([A-Za-z0-9_-]+)\/request-upload$/);
@@ -878,13 +918,68 @@ async function ensureFilesFolder(env, device) {
   return created.id;
 }
 
+async function removeOwnedVideos(env, uid, deviceId, videos) {
+  const deleted = [];
+  const failed = [];
+  if (!videos.length) return { deleted, failed };
+  const accessToken = await googleAccessToken(env);
+  let next = 0;
+  const worker = async () => {
+    while (next < videos.length) {
+      const video = videos[next++];
+      const ids = [...new Set([video.drive_file_id, video.preview_drive_file_id].filter(Boolean))];
+      const results = await Promise.all(ids.map(async id => {
+        const response = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(id), {
+          method: "DELETE",
+          headers: { Authorization: "Bearer " + accessToken }
+        });
+        return response.ok || response.status === 404;
+      }));
+      if (results.every(Boolean)) {
+        await env.DB.prepare("UPDATE videos SET status='deleted' WHERE video_id=? AND owner_uid=? AND device_id=?").bind(video.video_id, uid, deviceId).run();
+        deleted.push(video.video_id);
+      } else failed.push(video.video_id);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(8, videos.length) }, () => worker()));
+  return { deleted, failed };
+}
+
+async function removeOwnedFiles(env, uid, deviceId, files) {
+  const deleted = [];
+  const failed = [];
+  if (!files.length) return { deleted, failed };
+  const accessToken = await googleAccessToken(env);
+  let next = 0;
+  const worker = async () => {
+    while (next < files.length) {
+      const file = files[next++];
+      let ok = true;
+      if (file.drive_file_id) {
+        const response = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(file.drive_file_id), {
+          method: "DELETE",
+          headers: { Authorization: "Bearer " + accessToken }
+        });
+        ok = response.ok || response.status === 404;
+      }
+      if (ok) {
+        await env.DB.prepare("DELETE FROM device_files WHERE file_id=? AND owner_uid=? AND device_id=?").bind(file.file_id, uid, deviceId).run();
+        deleted.push(file.file_id);
+      } else failed.push(file.file_id);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(8, files.length) }, () => worker()));
+  return { deleted, failed };
+}
+
 async function handleStoredFiles(request, env, path) {
   const list = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)\/files$/);
   const waiting = path === "/v1/files/waiting";
   const session = path === "/v1/files/upload-sessions";
   const chunk = path.match(/^\/v1\/files\/upload-sessions\/([A-Za-z0-9_-]+)$/);
   const complete = path.match(/^\/v1\/files\/upload-sessions\/([A-Za-z0-9_-]+)\/complete$/);
-  if (!list && !waiting && !session && !chunk && !complete) return null;
+  const bulk = path === "/v1/files/bulk-delete";
+  if (!list && !waiting && !session && !chunk && !complete && !bulk) return null;
   await ensureFileSchema(env);
   if (list && request.method === "GET") {
     const uid = await ownerUid(request, env);
@@ -892,6 +987,31 @@ async function handleStoredFiles(request, env, path) {
     const rows = await env.DB.prepare("SELECT file_id AS fileId,file_name AS fileName,mime_type AS mimeType,byte_size AS byteSize,location,saved_at AS savedAt,uploaded_at AS uploadedAt,status FROM device_files WHERE owner_uid=? AND device_id=? ORDER BY COALESCE(uploaded_at,saved_at) DESC LIMIT 500")
       .bind(uid, list[1]).all();
     return json({ files: rows.results || [] });
+  }
+  if (list && request.method === "DELETE") {
+    const uid = await ownerUid(request, env);
+    if (!uid) return fail("Owner authentication required", 401);
+    const status = new URL(request.url).searchParams.get("status");
+    if (status !== "ready" && status !== "waiting") return fail("Choose uploaded or waiting");
+    const owned = await env.DB.prepare("SELECT device_id FROM devices WHERE device_id=? AND owner_uid=? AND revoked_at IS NULL").bind(list[1], uid).first();
+    if (!owned) return fail("Device not found", 404);
+    const rows = await env.DB.prepare("SELECT file_id,drive_file_id FROM device_files WHERE owner_uid=? AND device_id=? AND status=?").bind(uid, list[1], status).all();
+    const outcome = await removeOwnedFiles(env, uid, list[1], rows.results || []);
+    return json({ ok: outcome.failed.length === 0, deleted: outcome.deleted, failed: outcome.failed }, outcome.failed.length ? 207 : 200);
+  }
+  if (bulk && request.method === "POST") {
+    const uid = await ownerUid(request, env);
+    if (!uid) return fail("Owner authentication required", 401);
+    const input = await bodyJson(request) || {};
+    const deviceId = String(input.deviceId || "");
+    if (!/^[A-Za-z0-9_-]{8,100}$/.test(deviceId)) return fail("Valid deviceId is required");
+    if (!Array.isArray(input.fileIds) || input.fileIds.length < 1 || input.fileIds.length > 500) return fail("fileIds must contain 1 to 500 ids");
+    const ids = [...new Set(input.fileIds.map(String))];
+    const marks = ids.map(() => "?").join(",");
+    const rows = await env.DB.prepare("SELECT file_id,drive_file_id FROM device_files WHERE owner_uid=? AND device_id=? AND file_id IN (" + marks + ")").bind(uid, deviceId, ...ids).all();
+    if ((rows.results || []).length !== ids.length) return fail("Selection contains unavailable files", 409);
+    const outcome = await removeOwnedFiles(env, uid, deviceId, rows.results || []);
+    return json({ ok: outcome.failed.length === 0, deleted: outcome.deleted, failed: outcome.failed }, outcome.failed.length ? 207 : 200);
   }
   const device = await deviceAuth(request, env);
   if (!device) return fail("Device authentication required", 401);

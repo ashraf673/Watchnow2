@@ -108,9 +108,14 @@
       <header class="app-header">
         <button id="videos-back-btn" class="btn-icon">←</button>
         <h2>Videos</h2>
-        <button id="videos-log-btn" class="btn btn-secondary" type="button">Log</button>
-        <button id="videos-refresh-btn" class="btn-icon" type="button" title="Refresh">↻</button>
-        <button id="videos-view-toggle-btn" class="btn-icon" type="button" title="Switch to list view">☷</button>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+          <button id="select-videos-btn" class="btn btn-secondary" type="button">Select</button>
+          <button id="delete-selected-videos-btn" class="btn btn-secondary hidden" type="button" disabled>Delete</button>
+          <button id="clear-videos-btn" class="btn btn-secondary" type="button">Clear all</button>
+          <button id="videos-log-btn" class="btn btn-secondary" type="button">Log</button>
+          <button id="videos-refresh-btn" class="btn-icon" type="button" title="Refresh">↻</button>
+          <button id="videos-view-toggle-btn" class="btn-icon" type="button" title="Switch to list view">☷</button>
+        </div>
       </header>
       <div class="content">
         <div class="source-tabs" id="video-source-tabs">
@@ -140,7 +145,10 @@
       <header class="app-header">
         <button id="files-back-btn" class="btn-icon" type="button">←</button>
         <h2 id="files-title">Internal storage</h2>
-        <button id="files-upload-btn" class="btn btn-secondary" type="button">Upload</button>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button id="files-log-btn" class="btn btn-secondary" type="button">Log</button>
+          <button id="files-upload-btn" class="btn btn-secondary" type="button">Upload</button>
+        </div>
       </header>
       <div class="content">
         <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:12px;">
@@ -155,7 +163,12 @@
       <header class="app-header">
         <button id="uploaded-files-back-btn" class="btn-icon" type="button">←</button>
         <h2>Uploaded files</h2>
-        <button id="uploaded-files-refresh-btn" class="btn-icon" type="button" title="Refresh">↻</button>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+          <button id="select-uploaded-files-btn" class="btn btn-secondary" type="button">Select</button>
+          <button id="delete-selected-uploaded-files-btn" class="btn btn-secondary hidden" type="button" disabled>Delete</button>
+          <button id="clear-uploaded-files-btn" class="btn btn-secondary" type="button">Clear all</button>
+          <button id="uploaded-files-refresh-btn" class="btn-icon" type="button" title="Refresh">↻</button>
+        </div>
       </header>
       <div class="content">
         <div class="source-tabs" id="uploaded-source-tabs">
