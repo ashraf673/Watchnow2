@@ -898,6 +898,12 @@ async function ensureFileSchema(env) {
     saved_at INTEGER,
     expires_at INTEGER NOT NULL
   )`).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS file_download_tickets (
+    ticket TEXT PRIMARY KEY,
+    file_id TEXT NOT NULL,
+    owner_uid TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+  )`).run();
   fileSchemaReady = true;
 }
 
@@ -979,7 +985,9 @@ async function handleStoredFiles(request, env, path) {
   const chunk = path.match(/^\/v1\/files\/upload-sessions\/([A-Za-z0-9_-]+)$/);
   const complete = path.match(/^\/v1\/files\/upload-sessions\/([A-Za-z0-9_-]+)\/complete$/);
   const bulk = path === "/v1/files/bulk-delete";
-  if (!list && !waiting && !session && !chunk && !complete && !bulk) return null;
+  const download = path.match(/^\/v1\/files\/(f[a-f0-9]{8,40})\/download$/);
+  const content = path.match(/^\/v1\/files\/(f[a-f0-9]{8,40})\/content$/);
+  if (!list && !waiting && !session && !chunk && !complete && !bulk && !download && !content) return null;
   await ensureFileSchema(env);
   if (list && request.method === "GET") {
     const uid = await ownerUid(request, env);
@@ -1013,6 +1021,44 @@ async function handleStoredFiles(request, env, path) {
     const outcome = await removeOwnedFiles(env, uid, deviceId, rows.results || []);
     return json({ ok: outcome.failed.length === 0, deleted: outcome.deleted, failed: outcome.failed }, outcome.failed.length ? 207 : 200);
   }
+  if (download && request.method === "POST") {
+    const uid = await ownerUid(request, env);
+    if (!uid) return fail("Owner authentication required", 401);
+    const row = await env.DB.prepare("SELECT drive_file_id FROM device_files WHERE file_id=? AND owner_uid=? AND status='ready'").bind(download[1], uid).first();
+    if (!row?.drive_file_id) return fail("File not found", 404);
+    await env.DB.prepare("DELETE FROM file_download_tickets WHERE expires_at<=?").bind(Date.now()).run();
+    const ticket = randomToken(18);
+    const expiresAt = Date.now() + 10 * 60 * 1000;
+    await env.DB.prepare("INSERT INTO file_download_tickets(ticket,file_id,owner_uid,expires_at) VALUES(?,?,?,?)").bind(ticket, download[1], uid, expiresAt).run();
+    const origin = new URL(request.url).origin;
+    return json({ url: `${origin}/v1/files/${download[1]}/content?ticket=${encodeURIComponent(ticket)}`, expiresAt });
+  }
+  if (content && request.method === "GET") {
+    const ticket = new URL(request.url).searchParams.get("ticket") || "";
+    let uid = null;
+    if (ticket) {
+      const pass = await env.DB.prepare("SELECT file_id,owner_uid,expires_at FROM file_download_tickets WHERE ticket=?").bind(ticket).first();
+      if (!pass || pass.file_id !== content[1] || Number(pass.expires_at) <= Date.now()) return fail("Download link expired", 401);
+      await env.DB.prepare("DELETE FROM file_download_tickets WHERE ticket=?").bind(ticket).run();
+      uid = pass.owner_uid;
+    } else {
+      uid = await ownerUid(request, env);
+      if (!uid) return fail("Owner authentication required", 401);
+    }
+    const row = await env.DB.prepare("SELECT file_name,mime_type,drive_file_id FROM device_files WHERE file_id=? AND owner_uid=? AND status='ready'").bind(content[1], uid).first();
+    if (!row?.drive_file_id) return fail("File not found", 404);
+    const response = await driveFetch(env, "/files/" + encodeURIComponent(row.drive_file_id) + "?alt=media");
+    if (!response.ok) return fail("Google Drive download failed", 502);
+    const headers = new Headers({
+      "content-type": row.mime_type || "application/octet-stream",
+      "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(row.file_name || "file")}`,
+      "cache-control": "private, no-store"
+    });
+    const length = response.headers.get("content-length");
+    if (length) headers.set("content-length", length);
+    return new Response(response.body, { headers });
+  }
+  if (download || content) return fail("Method not allowed", 405);
   const device = await deviceAuth(request, env);
   if (!device) return fail("Device authentication required", 401);
   const input = request.method === "PUT" ? null : await bodyJson(request);

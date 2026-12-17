@@ -1957,24 +1957,68 @@ async function loadStoredFiles() {
   const stillThere = new Set(files.map(file => file.fileId));
   selectedUploadedFileIds.forEach(id => { if (!stillThere.has(id)) selectedUploadedFileIds.delete(id); });
   files.forEach(file => {
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'file-row' + (selectedUploadedFileIds.has(file.fileId) ? ' is-on' : '');
+    const row = document.createElement('div');
+    row.className = 'file-row uploaded-file-row' + (selectedUploadedFileIds.has(file.fileId) ? ' is-on' : '');
+    const main = document.createElement('div');
+    main.className = 'file-row-main';
+    const strong = document.createElement('strong');
+    const small = document.createElement('small');
+    const name = file.fileName || 'File';
+    strong.textContent = (uploadedSelectionMode && selectedUploadedFileIds.has(file.fileId) ? '✓ ' : '') + name;
     const when = new Date(Number(file.savedAt || file.uploadedAt || 0)).toLocaleString();
-    row.innerHTML = '<strong></strong><small></small>';
-    row.querySelector('strong').textContent = (uploadedSelectionMode && selectedUploadedFileIds.has(file.fileId) ? '✓ ' : '') + (file.fileName || 'File');
-    row.querySelector('small').textContent = `${formatFileSize(Number(file.byteSize || 0))} · ${when}${file.location ? ' · ' + file.location : ''}`;
+    small.textContent = `${formatFileSize(Number(file.byteSize || 0))} · ${when}${file.location ? ' · ' + file.location : ''}`;
+    main.appendChild(strong);
+    main.appendChild(small);
+    row.appendChild(main);
+    if ((file.status || 'ready') === 'ready') {
+      const download = document.createElement('button');
+      download.type = 'button';
+      download.className = 'file-download-btn';
+      download.textContent = 'Download';
+      download.addEventListener('click', event => {
+        event.stopPropagation();
+        downloadStoredFile(file, download).catch(error => showStatus(error.message || 'Could not download file'));
+      });
+      row.appendChild(download);
+    }
     row.addEventListener('click', () => {
       if (!uploadedSelectionMode) return;
       if (selectedUploadedFileIds.has(file.fileId)) selectedUploadedFileIds.delete(file.fileId);
       else selectedUploadedFileIds.add(file.fileId);
       row.classList.toggle('is-on', selectedUploadedFileIds.has(file.fileId));
-      row.querySelector('strong').textContent = (uploadedSelectionMode && selectedUploadedFileIds.has(file.fileId) ? '✓ ' : '') + (file.fileName || 'File');
+      strong.textContent = (uploadedSelectionMode && selectedUploadedFileIds.has(file.fileId) ? '✓ ' : '') + name;
       updateUploadedSelectionControls();
     });
     list.appendChild(row);
   });
   updateUploadedSelectionControls();
+}
+
+async function downloadStoredFile(file, button) {
+  if (!auth.currentUser || !file?.fileId) return;
+  button.disabled = true;
+  const previous = button.textContent;
+  button.textContent = '…';
+  showStatus('Downloading…');
+  const tab = window.open('', '_blank');
+  try {
+    const token = await auth.currentUser.getIdToken();
+    const response = await fetch(`${PARTY_PARK_API}/v1/files/${encodeURIComponent(file.fileId)}/download`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.url) throw new Error(data.error || 'Could not download file');
+    if (tab) tab.location.href = data.url;
+    else window.location.assign(data.url);
+    showStatus('Download started');
+  } catch (error) {
+    if (tab) tab.close();
+    throw error;
+  } finally {
+    button.disabled = false;
+    button.textContent = previous;
+  }
 }
 
 document.getElementById('uploaded-files-back-btn').addEventListener('click', () => showScreen('details'));
