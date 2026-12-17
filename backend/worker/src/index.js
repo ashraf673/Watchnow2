@@ -212,6 +212,7 @@ async function handle(request, env) {
   if (photoListMatch && request.method === "GET") {
     const uid = await ownerUid(request, env);
     if (!uid) return fail("Owner authentication required", 401);
+    await ensureMediaOrigin(env);
 
     // Keep gallery listing independent of Google Drive metadata calls.
     // A per-photo Drive verification loop caused large galleries to fan out
@@ -219,7 +220,7 @@ async function handle(request, env) {
     // D1 is the source of truth for committed photo records; content endpoints
     // report missing Drive objects when an image is actually opened.
     const result = await env.DB.prepare(
-      "SELECT photo_id AS photoId,device_id AS deviceId,file_name AS fileName,mime_type AS mimeType,byte_size AS byteSize,original_byte_size AS originalByteSize,CASE WHEN original_drive_file_id IS NULL THEN 0 ELSE 1 END AS hasOriginal,captured_at AS capturedAt,uploaded_at AS uploadedAt,expires_at AS expiresAt,width,height FROM photos WHERE owner_uid=? AND device_id=? AND status='ready' ORDER BY uploaded_at DESC LIMIT 500"
+      "SELECT photo_id AS photoId,device_id AS deviceId,file_name AS fileName,mime_type AS mimeType,byte_size AS byteSize,original_byte_size AS originalByteSize,CASE WHEN original_drive_file_id IS NULL THEN 0 ELSE 1 END AS hasOriginal,captured_at AS capturedAt,uploaded_at AS uploadedAt,expires_at AS expiresAt,width,height,COALESCE(origin,'gallery') AS origin FROM photos WHERE owner_uid=? AND device_id=? AND status='ready' ORDER BY uploaded_at DESC LIMIT 500"
     ).bind(uid,photoListMatch[1]).all();
 
     return json({ photos: result.results || [] });
@@ -370,6 +371,10 @@ async function handle(request, env) {
       await env.DB.prepare("INSERT INTO photos(photo_id,owner_uid,device_id,drive_file_id,file_name,mime_type,byte_size,captured_at,uploaded_at,expires_at,width,height,status,thumbnail_byte_size,original_byte_size,original_pending) VALUES(?,?,?,?,?,?,?,?,?,?,?,?, 'ready',?,?,?)")
         .bind(photoId,device.owner_uid,device.device_id,file.id,file.name,file.mimeType || session.mime_type,Number(file.size||0),Number(input.capturedAt||0)||null,now,Number.MAX_SAFE_INTEGER,Number(file.imageMediaMetadata?.width||0)||null,Number(file.imageMediaMetadata?.height||0)||null,Number(file.size||0),Number(input.originalByteSize||0),Number(input.originalByteSize||0)>0?1:0).run();
     }
+    if (input.origin === "files") {
+      await ensureMediaOrigin(env);
+      await env.DB.prepare("UPDATE photos SET origin='files' WHERE photo_id=?").bind(photoId).run();
+    }
     await env.DB.prepare("DELETE FROM upload_sessions WHERE session_id=?").bind(session.session_id).run();
     return json({ photoId, uploadedAt: now, assetType: session.asset_type, expiresAt: null },session.asset_type === "original" ? 200 : 201);
   }
@@ -467,6 +472,9 @@ async function handle(request, env) {
   const deviceLog = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)\/logs\/(photo|video)$/);
   if (deviceLog) return handleDeviceLog(request, env, deviceLog[1], deviceLog[2]);
 
+  const storedFiles = await handleStoredFiles(request, env, path);
+  if (storedFiles) return storedFiles;
+
   const contentMatch = path.match(/^\/v1\/photos\/([A-Za-z0-9_-]+)\/content$/);
   if (contentMatch && request.method === "GET") {
     const uid = await ownerUid(request, env);
@@ -559,6 +567,7 @@ async function handleVideo(request, env, path) {
   const isVideoPath = path.startsWith("/v1/videos") || /^\/v1\/devices\/[^/]+\/videos$/.test(path) || /^\/v1\/devices\/[^/]+\/video-commands$/.test(path);
   if (!isVideoPath) return null;
   await ensureVideoSchema(env);
+  await ensureMediaOrigin(env);
 
   if (path === "/v1/videos" && request.method === "POST") {
     const device = await deviceAuth(request, env);
@@ -577,6 +586,9 @@ async function handleVideo(request, env, path) {
     } else if (existing.status !== "deleted") {
       await env.DB.prepare("UPDATE videos SET file_name=?,captured_at=?,location=?,byte_size=CASE WHEN ?>0 THEN ? ELSE byte_size END WHERE video_id=?")
         .bind(fileName, capturedAt, location, byteSize, byteSize, videoId).run();
+    }
+    if (input.origin === "files") {
+      await env.DB.prepare("UPDATE videos SET origin='files' WHERE video_id=?").bind(videoId).run();
     }
     return json({ ok: true, videoId, status: existing?.status || "listed" });
   }
@@ -669,7 +681,7 @@ async function handleVideo(request, env, path) {
   if (videoList && request.method === "GET") {
     const uid = await ownerUid(request, env);
     if (!uid) return fail("Owner authentication required", 401);
-    const result = await env.DB.prepare("SELECT video_id AS videoId,file_name AS fileName,byte_size AS byteSize,captured_at AS capturedAt,location,status,uploaded_bytes AS uploadedBytes,preview_drive_file_id AS previewFileId,drive_file_id AS driveFileId FROM videos WHERE owner_uid=? AND device_id=? ORDER BY captured_at DESC LIMIT 500")
+    const result = await env.DB.prepare("SELECT video_id AS videoId,file_name AS fileName,byte_size AS byteSize,captured_at AS capturedAt,location,status,uploaded_bytes AS uploadedBytes,preview_drive_file_id AS previewFileId,drive_file_id AS driveFileId,COALESCE(origin,'gallery') AS origin FROM videos WHERE owner_uid=? AND device_id=? ORDER BY captured_at DESC LIMIT 500")
       .bind(uid, videoList[1]).all();
     return json({ videos: result.results || [] });
   }
@@ -810,6 +822,139 @@ async function handleDeviceLog(request, env, deviceId, kind) {
   await env.DB.prepare("INSERT INTO device_logs(device_id,kind,body,updated_at) VALUES(?,?,?,?) ON CONFLICT(device_id,kind) DO UPDATE SET body=excluded.body, updated_at=excluded.updated_at")
     .bind(deviceId, kind, text, now).run();
   return json({ ok: true, updatedAt: now });
+}
+
+async function ensureMediaOrigin(env) {
+  try { await env.DB.prepare("ALTER TABLE photos ADD COLUMN origin TEXT NOT NULL DEFAULT 'gallery'").run(); } catch (error) {}
+  try { await env.DB.prepare("ALTER TABLE videos ADD COLUMN origin TEXT NOT NULL DEFAULT 'gallery'").run(); } catch (error) {}
+}
+
+let fileSchemaReady = false;
+async function ensureFileSchema(env) {
+  if (fileSchemaReady) return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS device_files (
+    file_id TEXT PRIMARY KEY,
+    owner_uid TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    mime_type TEXT,
+    byte_size INTEGER,
+    location TEXT,
+    saved_at INTEGER,
+    uploaded_at INTEGER,
+    drive_file_id TEXT,
+    status TEXT NOT NULL
+  )`).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS file_upload_sessions (
+    session_id TEXT PRIMARY KEY,
+    owner_uid TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    drive_session_url TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    location TEXT,
+    saved_at INTEGER,
+    expires_at INTEGER NOT NULL
+  )`).run();
+  fileSchemaReady = true;
+}
+
+async function ensureFilesFolder(env, device) {
+  const deviceFolder = await ensureDeviceFolder(env, device);
+  const q = encodeURIComponent(`name='Files' and mimeType='application/vnd.google-apps.folder' and '${deviceFolder}' in parents and trashed=false`);
+  const list = await driveFetch(env, `/files?q=${q}&fields=files(id)&pageSize=1`);
+  const listed = await list.json();
+  if (!list.ok) throw new Error("Drive files-folder lookup failed");
+  if (listed.files?.[0]?.id) return listed.files[0].id;
+  const create = await driveFetch(env, "/files?fields=id", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "Files", mimeType: "application/vnd.google-apps.folder", parents: [deviceFolder] })
+  });
+  const created = await create.json();
+  if (!create.ok || !created.id) throw new Error("Drive files-folder creation failed");
+  return created.id;
+}
+
+async function handleStoredFiles(request, env, path) {
+  const list = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)\/files$/);
+  const waiting = path === "/v1/files/waiting";
+  const session = path === "/v1/files/upload-sessions";
+  const chunk = path.match(/^\/v1\/files\/upload-sessions\/([A-Za-z0-9_-]+)$/);
+  const complete = path.match(/^\/v1\/files\/upload-sessions\/([A-Za-z0-9_-]+)\/complete$/);
+  if (!list && !waiting && !session && !chunk && !complete) return null;
+  await ensureFileSchema(env);
+  if (list && request.method === "GET") {
+    const uid = await ownerUid(request, env);
+    if (!uid) return fail("Owner authentication required", 401);
+    const rows = await env.DB.prepare("SELECT file_id AS fileId,file_name AS fileName,mime_type AS mimeType,byte_size AS byteSize,location,saved_at AS savedAt,uploaded_at AS uploadedAt,status FROM device_files WHERE owner_uid=? AND device_id=? ORDER BY COALESCE(uploaded_at,saved_at) DESC LIMIT 500")
+      .bind(uid, list[1]).all();
+    return json({ files: rows.results || [] });
+  }
+  const device = await deviceAuth(request, env);
+  if (!device) return fail("Device authentication required", 401);
+  const input = request.method === "PUT" ? null : await bodyJson(request);
+  if (waiting && request.method === "POST") {
+    const fileId = String(input?.fileId || "");
+    if (!/^f[a-f0-9]{8,40}$/.test(fileId)) return fail("fileId is required");
+    await env.DB.prepare("INSERT INTO device_files(file_id,owner_uid,device_id,file_name,mime_type,byte_size,location,saved_at,uploaded_at,drive_file_id,status) VALUES(?,?,?,?,?,?,?,?,NULL,NULL,'waiting') ON CONFLICT(file_id) DO UPDATE SET file_name=excluded.file_name,byte_size=excluded.byte_size,location=excluded.location,saved_at=excluded.saved_at")
+      .bind(fileId, device.owner_uid, device.device_id, String(input.fileName || "file").slice(0, 240), "application/octet-stream", Number(input.byteSize || 0), String(input.location || "").slice(0, 2000), Number(input.savedAt || Date.now())).run();
+    return json({ ok: true, status: "waiting" });
+  }
+  if (session && request.method === "POST") {
+    const fileId = String(input?.fileId || "");
+    const fileName = String(input?.fileName || "file").slice(0, 240);
+    const mimeType = String(input?.mimeType || "application/octet-stream");
+    const byteSize = Number(input?.byteSize || 0);
+    if (!/^f[a-f0-9]{8,40}$/.test(fileId) || !Number.isSafeInteger(byteSize) || byteSize <= 0) return fail("A valid file upload is required");
+    const folderId = await ensureFilesFolder(env, device);
+    const metadata = { name: fileName.replace(/[\\/]/g, "_"), mimeType, parents: [folderId], appProperties: { partyparkDeviceId: device.device_id, partyparkFileId: fileId } };
+    const response = await driveFetch(env, "/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,size", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-upload-content-type": mimeType, "x-upload-content-length": String(byteSize) },
+      body: JSON.stringify(metadata)
+    });
+    if (!response.ok) return fail("Google Drive could not start the file upload", 502);
+    const sessionUrl = response.headers.get("Location");
+    if (!sessionUrl) return fail("Drive did not return a file upload session", 502);
+    const sessionId = randomToken(18);
+    const now = Date.now();
+    await env.DB.prepare("INSERT INTO file_upload_sessions(session_id,owner_uid,device_id,file_id,drive_session_url,file_name,mime_type,byte_size,location,saved_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+      .bind(sessionId, device.owner_uid, device.device_id, fileId, sessionUrl, metadata.name, mimeType, byteSize, String(input.location || ""), Number(input.savedAt || now), now + UPLOAD_SESSION_TTL_MS).run();
+    return json({ sessionId }, 201);
+  }
+  if (chunk && request.method === "PUT") {
+    const row = await env.DB.prepare("SELECT * FROM file_upload_sessions WHERE session_id=? AND device_id=? AND expires_at>?").bind(chunk[1], device.device_id, Date.now()).first();
+    if (!row) return fail("Upload session not found or expired", 404);
+    const data = await request.arrayBuffer();
+    if (!data.byteLength || data.byteLength > MAX_CHUNK_BYTES) return fail("Chunk must be between 1 byte and 8 MiB", 413);
+    const headers = {};
+    for (const name of ["content-range", "content-type"]) if (request.headers.has(name)) headers[name] = request.headers.get(name);
+    const response = await fetch(row.drive_session_url, { method: "PUT", headers, body: data });
+    const textBody = await response.text();
+    return new Response(textBody || null, { status: response.status, headers: { "content-type": response.headers.get("content-type") || "application/json", "cache-control": "no-store" } });
+  }
+  if (complete && request.method === "POST") {
+    const row = await env.DB.prepare("SELECT * FROM file_upload_sessions WHERE session_id=? AND device_id=? AND expires_at>?").bind(complete[1], device.device_id, Date.now()).first();
+    if (!row) return fail("Upload session not found or expired", 404);
+    const fileId = String(input?.driveFileId || "");
+    if (!fileId) return fail("driveFileId is required");
+    const metaResponse = await driveFetch(env, "/files/" + encodeURIComponent(fileId) + "?fields=id,size,appProperties");
+    const file = await metaResponse.json();
+    if (!metaResponse.ok || !file.id || file.appProperties?.partyparkFileId !== row.file_id) return fail("Uploaded Drive file does not belong to this file", 403);
+    if (Number(file.size || 0) !== Number(row.byte_size)) {
+      await driveFetch(env, "/files/" + encodeURIComponent(fileId), { method: "DELETE" });
+      return fail("File size did not match", 502);
+    }
+    const now = Date.now();
+    await env.DB.prepare("INSERT INTO device_files(file_id,owner_uid,device_id,file_name,mime_type,byte_size,location,saved_at,uploaded_at,drive_file_id,status) VALUES(?,?,?,?,?,?,?,?,?,?,'ready') ON CONFLICT(file_id) DO UPDATE SET status='ready',drive_file_id=excluded.drive_file_id,uploaded_at=excluded.uploaded_at,byte_size=excluded.byte_size,file_name=excluded.file_name,location=excluded.location")
+      .bind(row.file_id, device.owner_uid, device.device_id, row.file_name, row.mime_type, Number(file.size || 0), row.location, row.saved_at, now, file.id).run();
+    await env.DB.prepare("DELETE FROM file_upload_sessions WHERE session_id=?").bind(row.session_id).run();
+    return json({ ok: true, fileId: row.file_id });
+  }
+  return fail("Method not allowed", 405);
 }
 
 async function cleanupVideoSessions(env) {

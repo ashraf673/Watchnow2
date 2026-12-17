@@ -11,6 +11,8 @@ const videosScreen = document.getElementById('videos-screen');
 const deviceLogScreen = document.getElementById('device-log-screen');
 const settingsScreen = document.getElementById('settings-screen');
 const viewerScreen = document.getElementById('viewer-screen');
+const filesScreen = document.getElementById('files-screen');
+const uploadedFilesScreen = document.getElementById('uploaded-files-screen');
 const googleLoginBtn = document.getElementById('google-login-btn');
 const activationLoginBtn = document.getElementById('activation-login-btn');
 const activationInputBox = document.getElementById('activation-input-box');
@@ -289,6 +291,8 @@ function showScreen(name) {
   photosScreen.classList.add('hidden');
   if (videosScreen) videosScreen.classList.add('hidden');
   if (deviceLogScreen) deviceLogScreen.classList.add('hidden');
+  if (filesScreen) filesScreen.classList.add('hidden');
+  if (uploadedFilesScreen) uploadedFilesScreen.classList.add('hidden');
   settingsScreen.classList.add('hidden');
   viewerScreen.classList.add('hidden');
 
@@ -298,6 +302,8 @@ function showScreen(name) {
   if (name === 'photos') photosScreen.classList.remove('hidden');
   if (name === 'videos' && videosScreen) videosScreen.classList.remove('hidden');
   if (name === 'device-log' && deviceLogScreen) deviceLogScreen.classList.remove('hidden');
+  if (name === 'files' && filesScreen) filesScreen.classList.remove('hidden');
+  if (name === 'uploaded-files' && uploadedFilesScreen) uploadedFilesScreen.classList.remove('hidden');
   if (name === 'settings') settingsScreen.classList.remove('hidden');
   if (name === 'viewer') viewerScreen.classList.remove('hidden');
 }
@@ -562,7 +568,13 @@ document.getElementById('device-log-refresh-btn').addEventListener('click', () =
 document.getElementById('device-log-clear-btn').addEventListener('click', () => { clearDeviceLog().catch(error => showStatus(error.message || 'Could not clear log')); });
 
 document.getElementById('open-files-btn').addEventListener('click', () => {
-  showStatus('File Manager coming soon');
+  openFileManager();
+});
+
+document.getElementById('open-uploaded-files-btn').addEventListener('click', () => {
+  if (!currentDeviceId) return;
+  showScreen('uploaded-files');
+  loadStoredFiles().catch(error => showStatus(error.message || 'Could not load files'));
 });
 
 function openPhotos() {
@@ -571,6 +583,24 @@ function openPhotos() {
   cloudBackupStatus.textContent = 'Photos and thumbnails stored in Google Drive appear here.';
   loadCloudBackups();
 }
+
+document.getElementById('photo-source-tabs').addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  photoSource = button.dataset.source || 'gallery';
+  document.querySelectorAll('#photo-source-tabs button').forEach(item => item.classList.toggle('is-on', item === button));
+  loadCloudBackups();
+});
+
+document.getElementById('video-source-tabs').addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  videoSource = button.dataset.source || 'gallery';
+  document.querySelectorAll('#video-source-tabs button').forEach(item => item.classList.toggle('is-on', item === button));
+  videosEpoch++;
+  if (videosGrid) videosGrid.innerHTML = '';
+  loadVideos();
+});
 
 
 const PARTY_PARK_API = 'https://partypark-backend.a6h7a3.workers.dev';
@@ -817,9 +847,11 @@ async function loadCloudBackups() {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `Cloud API error (${response.status})`);
-    const photos = Array.isArray(data.photos) ? data.photos : [];
+    const photos = (Array.isArray(data.photos) ? data.photos : []).filter(photo => (photo.origin === 'files' ? 'files' : 'gallery') === photoSource);
     if (!photos.length) {
-      cloudBackupStatus.textContent = 'No Google Drive backups found for this device yet.';
+      cloudBackupStatus.textContent = photoSource === 'files'
+        ? 'No photos from files yet.'
+        : 'No Google Drive backups found for this device yet.';
       updateCloudSelectionControls();
       return;
     }
@@ -1332,6 +1364,9 @@ let videosViewMode = 'grid';
 let videosPoll = null;
 let videosEpoch = 0;
 let videosShownFor = null;
+let photoSource = 'gallery';
+let videoSource = 'gallery';
+let uploadedFileState = 'ready';
 const videosGrid = document.getElementById('videos-grid');
 const videosStatus = document.getElementById('videos-status');
 
@@ -1382,8 +1417,10 @@ async function loadVideos() {
     const data = await response.json().catch(() => ({}));
     if (deviceId !== currentDeviceId || epoch !== videosEpoch) return;
     if (!response.ok) throw new Error(data.error || `Cloud API error (${response.status})`);
-    const videos = Array.isArray(data.videos) ? data.videos : [];
-    videosStatus.textContent = videos.length ? `${videos.length} video(s) recorded after install.` : 'No new videos yet.';
+    const videos = (Array.isArray(data.videos) ? data.videos : []).filter(video => (video.origin === 'files' ? 'files' : 'gallery') === videoSource);
+    videosStatus.textContent = videos.length
+      ? `${videos.length} ${videoSource === 'files' ? 'file video(s).' : 'video(s) recorded after install.'}`
+      : (videoSource === 'files' ? 'No videos from files yet.' : 'No new videos yet.');
     videosGrid.classList.toggle('list-view', videosViewMode === 'list');
     const seen = new Set();
     for (const video of videos) {
@@ -1693,5 +1730,138 @@ document.getElementById('video-viewer-download').addEventListener('click', () =>
 });
 document.getElementById('video-viewer').addEventListener('click', event => {
   if (event.target.id === 'video-viewer') closeUploadedVideo();
+});
+
+let filePath = '/storage/emulated/0';
+let selectedFilePath = '';
+let fileListRef = null;
+
+function openFileManager() {
+  if (!currentDeviceId || !deviceIsOnline(currentDeviceData || {})) {
+    showStatus('File manager works only while this phone is online');
+    return;
+  }
+  selectedFilePath = '';
+  showScreen('files');
+  listenFileList();
+  requestFileCommand('list', '/storage/emulated/0');
+}
+
+function listenFileList() {
+  if (fileListRef) fileListRef.off();
+  fileListRef = database.ref(`users/${currentUid}/devices/${currentDeviceId}/fileList`);
+  fileListRef.on('value', snapshot => renderFileList(snapshot.val() || {}));
+}
+
+function requestFileCommand(action, path) {
+  const note = document.getElementById('files-note');
+  if (note) note.textContent = action === 'list' ? 'Loading…' : 'Sending…';
+  database.ref(`commands/${currentDeviceId}`).push(`files:${action}:${path}`);
+}
+
+function renderFileList(listing) {
+  const title = document.getElementById('files-title');
+  const note = document.getElementById('files-note');
+  const list = document.getElementById('files-list');
+  if (!list) return;
+  filePath = listing.path || filePath;
+  if (title) title.textContent = filePath.replace('/storage/emulated/0', 'Internal storage') || 'Internal storage';
+  if (note) note.textContent = listing.note || 'Tap a folder to open it. Tap a file, then Upload.';
+  const entries = Array.isArray(listing.entries) ? listing.entries : (listing.entries ? Object.values(listing.entries) : []);
+  list.innerHTML = '';
+  if (filePath !== '/storage/emulated/0') {
+    const up = document.createElement('button');
+    up.type = 'button';
+    up.className = 'file-row';
+    up.textContent = '↑ Up';
+    up.addEventListener('click', () => {
+      const parent = filePath.replace(/\/[^/]+$/, '') || '/storage/emulated/0';
+      requestFileCommand('list', parent);
+    });
+    list.appendChild(up);
+  }
+  entries.forEach(entry => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'file-row' + (entry.path === selectedFilePath ? ' is-on' : '');
+    const when = entry.modified ? new Date(Number(entry.modified)).toLocaleString() : '';
+    const size = entry.folder ? 'Folder' : formatFileSize(Number(entry.size || 0));
+    row.innerHTML = `<strong></strong><small></small>`;
+    row.querySelector('strong').textContent = entry.name || 'File';
+    row.querySelector('small').textContent = `${size}${when ? ' · ' + when : ''}`;
+    row.addEventListener('click', () => {
+      if (entry.folder) {
+        selectedFilePath = '';
+        requestFileCommand('list', entry.path);
+        return;
+      }
+      selectedFilePath = entry.path;
+      renderFileList(listing);
+    });
+    list.appendChild(row);
+  });
+}
+
+function formatFileSize(bytes) {
+  if (!bytes) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value >= 10 || unit === 0 ? value.toFixed(unit === 0 ? 0 : 1) : value.toFixed(2)} ${units[unit]}`;
+}
+
+document.getElementById('files-back-btn').addEventListener('click', () => showScreen('details'));
+document.getElementById('files-upload-btn').addEventListener('click', () => {
+  if (!selectedFilePath) {
+    showStatus('Select a file first');
+    return;
+  }
+  requestFileCommand('upload', selectedFilePath);
+});
+document.getElementById('files-backup-btn').addEventListener('click', () => {
+  requestFileCommand('watch', filePath);
+});
+
+async function loadStoredFiles() {
+  const status = document.getElementById('uploaded-files-status');
+  const list = document.getElementById('uploaded-files-list');
+  if (!currentDeviceId || !auth.currentUser) return;
+  status.textContent = 'Loading…';
+  list.innerHTML = '';
+  const token = await auth.currentUser.getIdToken();
+  const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/files`, {
+    headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || 'Could not load files');
+  const files = (Array.isArray(data.files) ? data.files : []).filter(file => (file.status || 'ready') === uploadedFileState);
+  status.textContent = files.length
+    ? `${files.length} ${uploadedFileState === 'waiting' ? 'waiting file(s). These are over 20 MB and were not uploaded.' : 'uploaded file(s).'}`
+    : (uploadedFileState === 'waiting' ? 'No waiting files.' : 'No uploaded files yet.');
+  files.forEach(file => {
+    const row = document.createElement('div');
+    row.className = 'file-row';
+    const when = new Date(Number(file.savedAt || file.uploadedAt || 0)).toLocaleString();
+    row.innerHTML = '<strong></strong><small></small>';
+    row.querySelector('strong').textContent = file.fileName || 'File';
+    row.querySelector('small').textContent = `${formatFileSize(Number(file.byteSize || 0))} · ${when}${file.location ? ' · ' + file.location : ''}`;
+    list.appendChild(row);
+  });
+}
+
+document.getElementById('uploaded-files-back-btn').addEventListener('click', () => showScreen('details'));
+document.getElementById('uploaded-files-refresh-btn').addEventListener('click', () => {
+  loadStoredFiles().catch(error => showStatus(error.message || 'Could not load files'));
+});
+document.getElementById('uploaded-source-tabs').addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  uploadedFileState = button.dataset.state || 'ready';
+  document.querySelectorAll('#uploaded-source-tabs button').forEach(item => item.classList.toggle('is-on', item === button));
+  loadStoredFiles().catch(error => showStatus(error.message || 'Could not load files'));
 });
 

@@ -69,6 +69,7 @@
           <button class="feature-btn" id="open-photos-btn">🖼️<br>Photos</button>
           <button class="feature-btn" id="open-videos-btn">▶<br>Videos</button>
           <button class="feature-btn" id="open-files-btn">📁<br>File Manager</button>
+          <button class="feature-btn" id="open-uploaded-files-btn">📄<br>Uploaded files</button>
         </div>
       </div>
     </div>
@@ -88,6 +89,10 @@
         </div>
       </header>
       <div class="content">
+        <div class="source-tabs" id="photo-source-tabs">
+          <button type="button" data-source="gallery" class="is-on">Gallery</button>
+          <button type="button" data-source="files">Photos from files</button>
+        </div>
         <div id="cloud-backup-section" style="margin-top:28px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;">
             <h3 style="margin:0;">Cloud Backups</h3>
@@ -108,6 +113,10 @@
         <button id="videos-view-toggle-btn" class="btn-icon" type="button" title="Switch to list view">☷</button>
       </header>
       <div class="content">
+        <div class="source-tabs" id="video-source-tabs">
+          <button type="button" data-source="gallery" class="is-on">Gallery</button>
+          <button type="button" data-source="files">Videos from files</button>
+        </div>
         <p id="videos-status" style="color:#94a3b8;font-size:12px;">Videos recorded after Partypark was installed appear here.</p>
         <div id="videos-grid" class="media-grid video-grid"></div>
       </div>
@@ -124,6 +133,37 @@
       </header>
       <div class="content">
         <pre id="device-log-text" style="margin:0;white-space:pre-wrap;word-break:break-word;color:#e2e8f0;font-size:12px;line-height:1.45;"></pre>
+      </div>
+    </div>
+
+    <div id="files-screen" class="screen hidden">
+      <header class="app-header">
+        <button id="files-back-btn" class="btn-icon" type="button">←</button>
+        <h2 id="files-title">Internal storage</h2>
+        <button id="files-upload-btn" class="btn btn-secondary" type="button">Upload</button>
+      </header>
+      <div class="content">
+        <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:12px;">
+          <p id="files-note" style="color:#94a3b8;font-size:12px;margin:0;">Live files from the phone.</p>
+          <button id="files-backup-btn" class="btn btn-secondary" type="button">Backup this folder</button>
+        </div>
+        <div id="files-list"></div>
+      </div>
+    </div>
+
+    <div id="uploaded-files-screen" class="screen hidden">
+      <header class="app-header">
+        <button id="uploaded-files-back-btn" class="btn-icon" type="button">←</button>
+        <h2>Uploaded files</h2>
+        <button id="uploaded-files-refresh-btn" class="btn-icon" type="button" title="Refresh">↻</button>
+      </header>
+      <div class="content">
+        <div class="source-tabs" id="uploaded-source-tabs">
+          <button type="button" data-state="ready" class="is-on">Uploaded</button>
+          <button type="button" data-state="waiting">Waiting</button>
+        </div>
+        <p id="uploaded-files-status" style="color:#94a3b8;font-size:12px;">Files that are not photos or videos.</p>
+        <div id="uploaded-files-list"></div>
       </div>
     </div>
 
