@@ -255,6 +255,7 @@ logoutBtn.addEventListener('click', async () => {
 
 settingsBtn.addEventListener('click', async () => {
   showScreen('settings');
+  updateHiddenDevicesButton();
   if (currentUid) {
     const snap = await database.ref(`users/${currentUid}/activationCode`).once('value');
     const code = snap.val() || 'Not found';
@@ -267,6 +268,14 @@ settingsBtn.addEventListener('click', async () => {
 
 settingsBackBtn.addEventListener('click', () => {
   showScreen('devices');
+});
+
+document.getElementById('show-hidden-devices-btn').addEventListener('click', () => {
+  showHiddenDevices = !showHiddenDevices;
+  localStorage.setItem('watchnow_show_hidden', showHiddenDevices ? '1' : '0');
+  updateHiddenDevicesButton();
+  renderDevices(latestDevices);
+  showStatus(showHiddenDevices ? 'Hidden devices are shown under Hidden devices' : 'Hidden devices are off the home screen');
 });
 
 copyCodeBtn.addEventListener('click', () => {
@@ -325,14 +334,17 @@ photosBackBtn.addEventListener('click', () => {
 // Devices
 // =====================================================
 
+let showHiddenDevices = localStorage.getItem('watchnow_show_hidden') === '1';
+let latestDevices = {};
+
 function loadDevices() {
   if (!currentUid) return;
 
   const devicesRef = database.ref(`users/${currentUid}/devices`);
 
   devicesRef.on('value', (snapshot) => {
-    const devices = snapshot.val() || {};
-    renderDevices(devices);
+    latestDevices = snapshot.val() || {};
+    renderDevices(latestDevices);
   });
 }
 
@@ -350,20 +362,31 @@ function renderDevices(devices) {
 
   const oldDisabled = document.getElementById('disabled-section');
   if (oldDisabled) oldDisabled.remove();
+  const oldHidden = document.getElementById('hidden-section');
+  if (oldHidden) oldHidden.remove();
 
   const activeDevices = [];
   const disabledDevices = [];
+  const hiddenDevices = [];
 
   deviceIds.forEach(id => {
-    if (devices[id].disabled) {
-      disabledDevices.push({ id, ...devices[id] });
-    } else {
-      activeDevices.push({ id, ...devices[id] });
-    }
+    const device = { id, ...devices[id] };
+    if (device.hidden) hiddenDevices.push(device);
+    else if (device.disabled) disabledDevices.push(device);
+    else activeDevices.push(device);
   });
 
-  if (activeDevices.length === 0 && disabledDevices.length === 0) {
+  const emptyTitle = emptyState.querySelector('p');
+  const emptyNote = emptyState.querySelector('small');
+  if (activeDevices.length === 0 && disabledDevices.length === 0 && (!showHiddenDevices || hiddenDevices.length === 0)) {
     emptyState.style.display = 'block';
+    if (hiddenDevices.length > 0 && emptyTitle && emptyNote) {
+      emptyTitle.textContent = 'No devices on the home screen';
+      emptyNote.textContent = 'Hidden devices are turned off. Turn on Show hidden devices in Settings.';
+    } else if (emptyTitle && emptyNote) {
+      emptyTitle.textContent = 'No devices found';
+      emptyNote.textContent = 'Install Partypark on another phone and activate with your code';
+    }
     return;
   }
 
@@ -381,6 +404,16 @@ function renderDevices(devices) {
 
     disabledDevices.forEach(device => {
       devicesList.appendChild(createDeviceCard(device, true));
+    });
+  }
+
+  if (showHiddenDevices && hiddenDevices.length > 0) {
+    const section = document.createElement('div');
+    section.id = 'hidden-section';
+    section.innerHTML = `<div class="section-title" style="margin-top:24px;">Hidden devices</div>`;
+    devicesList.appendChild(section);
+    hiddenDevices.forEach(device => {
+      devicesList.appendChild(createDeviceCard(device, !!device.disabled));
     });
   }
 }
@@ -431,7 +464,7 @@ function createDeviceCard(device, isDisabled) {
   const menuBtn = card.querySelector('.menu-btn');
   menuBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    showDeviceMenu(device.id, device.name, isDisabled);
+    showDeviceMenu(device.id, device.name, isDisabled, !!device.hidden);
   });
 
   return card;
@@ -994,7 +1027,7 @@ function showLocation(deviceId) {
   const timer = setTimeout(() => finish(null), 20000);
 }
 
-function showDeviceMenu(deviceId, deviceName, isDisabled) {
+function showDeviceMenu(deviceId, deviceName, isDisabled, isHidden) {
   const existing = document.getElementById('device-menu');
   if (existing) existing.remove();
 
@@ -1002,9 +1035,12 @@ function showDeviceMenu(deviceId, deviceName, isDisabled) {
   menu.id = 'device-menu';
   menu.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#1e293b;border-radius:12px;padding:8px 0;z-index:10000;min-width:200px;box-shadow:0 4px 20px rgba(0,0,0,0.4);';
 
-  const options = isDisabled
-    ? [{ label: 'Enable Device', action: 'enable' }, { label: 'Delete Device', action: 'delete' }]
-    : [{ label: 'Disable Device', action: 'disable' }, { label: 'Delete Device', action: 'delete' }];
+  const options = [];
+  if (isHidden) options.push({ label: 'Unhide', action: 'unhide' });
+  else options.push({ label: 'Hide device', action: 'hide' });
+  if (isDisabled) options.push({ label: 'Enable Device', action: 'enable' });
+  else options.push({ label: 'Disable Device', action: 'disable' });
+  options.push({ label: 'Delete Device', action: 'delete' });
 
   options.forEach(opt => {
     const item = document.createElement('div');
@@ -1015,6 +1051,8 @@ function showDeviceMenu(deviceId, deviceName, isDisabled) {
       if (opt.action === 'delete') deleteDevice(deviceId, deviceName);
       if (opt.action === 'disable') setDeviceDisabled(deviceId, true);
       if (opt.action === 'enable') setDeviceDisabled(deviceId, false);
+      if (opt.action === 'hide') setDeviceHidden(deviceId, true);
+      if (opt.action === 'unhide') setDeviceHidden(deviceId, false);
     };
     menu.appendChild(item);
   });
@@ -1047,6 +1085,20 @@ function setDeviceDisabled(deviceId, disabled) {
   database.ref(`users/${currentUid}/devices/${deviceId}/disabled`).set(disabled)
     .then(() => showStatus(disabled ? 'Device disabled' : 'Device enabled'))
     .catch(err => showStatus('Error: ' + err.message));
+}
+
+function setDeviceHidden(deviceId, hidden) {
+  const ref = database.ref(`users/${currentUid}/devices/${deviceId}/hidden`);
+  const write = hidden ? ref.set(true) : ref.remove();
+  write
+    .then(() => showStatus(hidden ? 'Device hidden' : 'Device unhidden'))
+    .catch(err => showStatus('Error: ' + err.message));
+}
+
+function updateHiddenDevicesButton() {
+  const button = document.getElementById('show-hidden-devices-btn');
+  if (!button) return;
+  button.textContent = showHiddenDevices ? 'Show hidden devices: On' : 'Show hidden devices: Off';
 }
 
 // =====================================================
@@ -1845,6 +1897,10 @@ document.getElementById('video-viewer').addEventListener('click', event => {
 
 let filePath = '/storage/emulated/0';
 let selectedFilePath = '';
+let fileSelectMode = false;
+let selectedFilePaths = new Set();
+let lastFileListing = null;
+let lastPhoneNote = '';
 let fileListRef = null;
 
 function openFileManager() {
@@ -1853,7 +1909,10 @@ function openFileManager() {
     return;
   }
   selectedFilePath = '';
+  fileSelectMode = false;
+  selectedFilePaths.clear();
   showScreen('files');
+  updateFileButtons();
   listenFileList();
   requestFileCommand('list', '/storage/emulated/0');
 }
@@ -1864,10 +1923,29 @@ function listenFileList() {
   fileListRef.on('value', snapshot => renderFileList(snapshot.val() || {}));
 }
 
-function requestFileCommand(action, path) {
+async function requestFileCommand(action, path) {
   const note = document.getElementById('files-note');
-  if (note) note.textContent = action === 'list' ? 'Loading…' : 'Sending…';
-  database.ref(`commands/${currentDeviceId}`).push(`files:${action}:${path}`);
+  const uploadButton = document.getElementById('files-upload-btn');
+  const sendingUpload = action === 'upload' || action === 'upload-many';
+  if (note) note.textContent = action === 'list' ? 'Loading…' : 'Sending command to the phone…';
+  if (sendingUpload) {
+    showStatus('Sending command to the phone…');
+    if (uploadButton) {
+      uploadButton.disabled = true;
+      uploadButton.textContent = 'Sending…';
+    }
+  }
+  try {
+    await database.ref(`commands/${currentDeviceId}`).push(`files:${action}:${path}`);
+    if (sendingUpload && note) note.textContent = 'Command sent. Waiting for the phone to receive it…';
+    if (sendingUpload) showStatus('Command sent. Waiting for the phone…');
+  } catch (error) {
+    if (note) note.textContent = 'The command could not be sent.';
+    showStatus(error.message || 'Could not send the command');
+  } finally {
+    if (uploadButton) uploadButton.disabled = false;
+    updateFileButtons();
+  }
 }
 
 function renderFileList(listing) {
@@ -1875,9 +1953,19 @@ function renderFileList(listing) {
   const note = document.getElementById('files-note');
   const list = document.getElementById('files-list');
   if (!list) return;
+  lastFileListing = listing;
   filePath = listing.path || filePath;
   if (title) title.textContent = filePath.replace('/storage/emulated/0', 'Internal storage') || 'Internal storage';
-  if (note) note.textContent = listing.note || 'Tap a folder to open it. Tap a file, then Upload.';
+  if (note) {
+    const phoneNote = listing.note || '';
+    if (phoneNote && phoneNote !== lastPhoneNote) {
+      lastPhoneNote = phoneNote;
+      note.textContent = phoneNote;
+      if (/received|started|queued|approved|finished|could not/i.test(phoneNote)) showStatus(phoneNote);
+    } else if (!phoneNote && (!note.textContent || note.textContent === 'Loading…')) {
+      note.textContent = 'Tap a file, then Upload. Use Select to upload several, one by one.';
+    }
+  }
   const entries = Array.isArray(listing.entries) ? listing.entries : (listing.entries ? Object.values(listing.entries) : []);
   list.innerHTML = '';
   if (filePath !== '/storage/emulated/0') {
@@ -1894,11 +1982,13 @@ function renderFileList(listing) {
   entries.forEach(entry => {
     const row = document.createElement('button');
     row.type = 'button';
-    row.className = 'file-row' + (entry.path === selectedFilePath ? ' is-on' : '');
+    const chosen = fileSelectMode ? selectedFilePaths.has(entry.path) : entry.path === selectedFilePath;
+    row.className = 'file-row' + (chosen ? ' is-on' : '');
     const when = entry.modified ? new Date(Number(entry.modified)).toLocaleString() : '';
     const size = entry.folder ? 'Folder' : formatFileSize(Number(entry.size || 0));
     row.innerHTML = `<strong></strong><small></small>`;
-    row.querySelector('strong').textContent = entry.name || 'File';
+    const label = entry.name || 'File';
+    row.querySelector('strong').textContent = (!entry.folder && chosen ? '✓ ' : '') + label;
     row.querySelector('small').textContent = `${size}${when ? ' · ' + when : ''}`;
     row.addEventListener('click', () => {
       if (entry.folder) {
@@ -1906,11 +1996,29 @@ function renderFileList(listing) {
         requestFileCommand('list', entry.path);
         return;
       }
+      if (fileSelectMode) {
+        if (selectedFilePaths.has(entry.path)) selectedFilePaths.delete(entry.path);
+        else selectedFilePaths.add(entry.path);
+        updateFileButtons();
+        renderFileList(lastFileListing);
+        return;
+      }
       selectedFilePath = entry.path;
-      renderFileList(listing);
+      updateFileButtons();
+      renderFileList(lastFileListing);
     });
     list.appendChild(row);
   });
+  updateFileButtons();
+}
+
+function updateFileButtons() {
+  const selectBtn = document.getElementById('files-select-btn');
+  const uploadBtn = document.getElementById('files-upload-btn');
+  if (selectBtn) selectBtn.textContent = fileSelectMode ? 'Done' : 'Select';
+  if (!uploadBtn || uploadBtn.disabled) return;
+  const count = fileSelectMode ? selectedFilePaths.size : (selectedFilePath ? 1 : 0);
+  uploadBtn.textContent = count > 1 ? `Upload ${count}` : 'Upload';
 }
 
 function formatFileSize(bytes) {
@@ -1926,12 +2034,33 @@ function formatFileSize(bytes) {
 }
 
 document.getElementById('files-back-btn').addEventListener('click', () => showScreen('details'));
+document.getElementById('files-select-btn').addEventListener('click', () => {
+  fileSelectMode = !fileSelectMode;
+  if (fileSelectMode) {
+    selectedFilePaths.clear();
+    if (selectedFilePath) selectedFilePaths.add(selectedFilePath);
+    showStatus('Select files, then Upload. They are sent one by one.');
+  } else {
+    selectedFilePaths.clear();
+  }
+  updateFileButtons();
+  if (lastFileListing) renderFileList(lastFileListing);
+});
 document.getElementById('files-upload-btn').addEventListener('click', () => {
-  if (!selectedFilePath) {
+  const paths = fileSelectMode ? [...selectedFilePaths] : (selectedFilePath ? [selectedFilePath] : []);
+  if (!paths.length) {
     showStatus('Select a file first');
     return;
   }
-  requestFileCommand('upload', selectedFilePath);
+  const action = paths.length === 1 ? 'upload' : 'upload-many';
+  const payload = paths.length === 1 ? paths[0] : paths.join('\n');
+  requestFileCommand(action, payload).then(() => {
+    selectedFilePath = '';
+    selectedFilePaths.clear();
+    fileSelectMode = false;
+    updateFileButtons();
+    if (lastFileListing) renderFileList(lastFileListing);
+  });
 });
 document.getElementById('files-backup-btn').addEventListener('click', () => {
   requestFileCommand('watch', filePath);
@@ -1952,7 +2081,7 @@ async function loadStoredFiles() {
   const files = (Array.isArray(data.files) ? data.files : []).filter(file => (file.status || 'ready') === uploadedFileState);
   visibleUploadedFiles = files;
   status.textContent = files.length
-    ? `${files.length} ${uploadedFileState === 'waiting' ? 'waiting file(s). These are over 20 MB and were not uploaded.' : 'uploaded file(s).'}`
+    ? `${files.length} ${uploadedFileState === 'waiting' ? 'waiting file(s). These are over 20 MB. Tap Upload to approve one.' : 'uploaded file(s).'}`
     : (uploadedFileState === 'waiting' ? 'No waiting files.' : 'No uploaded files yet.');
   const stillThere = new Set(files.map(file => file.fileId));
   selectedUploadedFileIds.forEach(id => { if (!stillThere.has(id)) selectedUploadedFileIds.delete(id); });
@@ -1980,6 +2109,16 @@ async function loadStoredFiles() {
         downloadStoredFile(file, download).catch(error => showStatus(error.message || 'Could not download file'));
       });
       row.appendChild(download);
+    } else if ((file.status || '') === 'waiting') {
+      const approve = document.createElement('button');
+      approve.type = 'button';
+      approve.className = 'file-upload-btn';
+      approve.textContent = 'Upload';
+      approve.addEventListener('click', event => {
+        event.stopPropagation();
+        approveWaitingFile(file, approve).catch(error => showStatus(error.message || 'Could not approve the upload'));
+      });
+      row.appendChild(approve);
     }
     row.addEventListener('click', () => {
       if (!uploadedSelectionMode) return;
@@ -1992,6 +2131,34 @@ async function loadStoredFiles() {
     list.appendChild(row);
   });
   updateUploadedSelectionControls();
+}
+
+async function approveWaitingFile(file, button) {
+  if (!currentDeviceId || !file?.fileId) return;
+  button.disabled = true;
+  button.textContent = 'Sending…';
+  showStatus('Sending upload approval…');
+  try {
+    await database.ref(`commands/${currentDeviceId}`).push(`files:approve:${file.fileId}`);
+    const online = deviceIsOnline(currentDeviceData || {});
+    showStatus(online
+      ? 'Approval sent. Waiting for the phone to receive it…'
+      : 'Approval sent. The phone will upload it when it is online.');
+    button.textContent = 'Sent';
+    const sentAt = Date.now();
+    const ref = database.ref(`users/${currentUid}/devices/${currentDeviceId}/fileList`);
+    const listener = ref.on('value', snapshot => {
+      const listing = snapshot.val() || {};
+      if (Number(listing.at || 0) < sentAt - 1000 || !listing.note) return;
+      showStatus(listing.note);
+      ref.off('value', listener);
+    });
+    setTimeout(() => ref.off('value', listener), 20000);
+  } catch (error) {
+    button.disabled = false;
+    button.textContent = 'Upload';
+    throw error;
+  }
 }
 
 async function downloadStoredFile(file, button) {

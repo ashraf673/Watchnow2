@@ -413,7 +413,8 @@ body {
 .uploaded-file-row { display: flex; align-items: center; gap: 10px; cursor: default; }
 .uploaded-file-row .file-row-main { flex: 1; min-width: 0; }
 .uploaded-file-row strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-download-btn {
+.file-download-btn,
+.file-upload-btn {
   flex: none;
   border: 1px solid var(--border);
   background: transparent;
@@ -423,7 +424,8 @@ body {
   cursor: pointer;
   font-size: 13px;
 }
-.file-download-btn:disabled { opacity: 0.6; }
+.file-download-btn:disabled,
+.file-upload-btn:disabled { opacity: 0.6; }
 /* Cloud photo grid/list and full-screen gallery */
 .cloud-photo-card {
   position: relative;
