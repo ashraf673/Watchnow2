@@ -529,19 +529,29 @@ document.getElementById('device-control-settings-close').addEventListener('click
   });
 });
 
+function watchnowBlocked() {
+  if (!currentDeviceData?.disabled) return false;
+  showStatus('This device is disabled. Camera, location, photos, videos, and files stay paused until you enable it.');
+  return true;
+}
+
 document.getElementById('open-camera-btn').addEventListener('click', () => {
+  if (watchnowBlocked()) return;
   if (currentDeviceId) openViewer(currentDeviceId, currentDeviceData?.name || 'Device');
 });
 
 document.getElementById('open-location-btn').addEventListener('click', () => {
+  if (watchnowBlocked()) return;
   if (currentDeviceId) showLocation(currentDeviceId);
 });
 
 document.getElementById('open-photos-btn').addEventListener('click', () => {
+  if (watchnowBlocked()) return;
   if (currentDeviceId) openPhotos();
 });
 
 document.getElementById('open-videos-btn').addEventListener('click', () => {
+  if (watchnowBlocked()) return;
   if (currentDeviceId) openVideos();
 });
 
@@ -613,10 +623,12 @@ document.getElementById('device-log-refresh-btn').addEventListener('click', () =
 document.getElementById('device-log-clear-btn').addEventListener('click', () => { clearDeviceLog().catch(error => showStatus(error.message || 'Could not clear log')); });
 
 document.getElementById('open-files-btn').addEventListener('click', () => {
+  if (watchnowBlocked()) return;
   openFileManager();
 });
 
 document.getElementById('open-uploaded-files-btn').addEventListener('click', () => {
+  if (watchnowBlocked()) return;
   if (!currentDeviceId) return;
   showScreen('uploaded-files');
   loadStoredFiles().catch(error => showStatus(error.message || 'Could not load files'));
@@ -1074,16 +1086,63 @@ function showDeviceMenu(deviceId, deviceName, isDisabled, isHidden) {
 }
 
 function deleteDevice(deviceId, deviceName) {
-  if (!confirm(`Permanently delete "${deviceName}"?\n\nThis device will never reconnect to your account.`)) return;
-
-  database.ref(`users/${currentUid}/devices/${deviceId}`).remove()
-    .then(() => showStatus('Device deleted'))
+  if (!confirm(`Permanently delete "${deviceName}"?\n\nIts photos, videos, and files will be deleted from Google Drive. This phone will stop Watchnow. It will not scan, upload, or stream again. Watch Together on the phone stays. This cannot be undone.`)) return;
+  showStatus('Deleting device and its Google Drive data…');
+  removeWatchnowDevice(deviceId, 'watchnow_removed')
+    .then(message => showStatus(message))
     .catch(err => showStatus('Error: ' + err.message));
 }
 
+async function ownerBearer() {
+  if (auth.currentUser) return auth.currentUser.getIdToken();
+  if (currentOwnerToken) return currentOwnerToken;
+  return null;
+}
+
+async function removeWatchnowDevice(deviceId, command) {
+  const token = await ownerBearer();
+  let driveNote = '';
+  if (token) {
+    const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(deviceId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    const result = await response.json().catch(() => ({}));
+    if (response.status === 404) driveNote = '';
+    else if (!response.ok) throw new Error(result.error || 'Could not delete the Google Drive data');
+    else if (Array.isArray(result.failed) && result.failed.length) driveNote = ' Some Drive files could not be deleted.';
+  } else {
+    driveNote = ' Sign in again if the Google Drive files are still there.';
+  }
+  await database.ref(`commands/${deviceId}`).push(command);
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  await database.ref().update({
+    [`users/${currentUid}/devices/${deviceId}`]: null,
+    [`signaling/${deviceId}`]: null,
+    [`commands/${deviceId}`]: null
+  });
+  if (currentDeviceId === deviceId) {
+    await stopViewer();
+    currentDeviceId = null;
+    currentDeviceData = null;
+    showScreen('devices');
+  }
+  return 'Device deleted.' + driveNote;
+}
+
 function setDeviceDisabled(deviceId, disabled) {
+  const command = disabled ? 'pause_watchnow' : 'resume_watchnow';
   database.ref(`users/${currentUid}/devices/${deviceId}/disabled`).set(disabled)
-    .then(() => showStatus(disabled ? 'Device disabled' : 'Device enabled'))
+    .then(() => database.ref(`commands/${deviceId}`).push(command))
+    .then(async () => {
+      const token = await ownerBearer();
+      if (!token) return;
+      await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(deviceId)}/${disabled ? 'pause' : 'resume'}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` }
+      });
+    })
+    .then(() => showStatus(disabled ? 'Device disabled. The phone will pause scanning and uploading.' : 'Device enabled. The phone can scan and upload again.'))
     .catch(err => showStatus('Error: ' + err.message));
 }
 

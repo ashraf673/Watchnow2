@@ -65,10 +65,101 @@ async function ownerUid(request, env) {
 async function deviceAuth(request, env) {
   const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
   if (!token) return null;
+  await ensureDevicePauseColumn(env);
+  const hash = await sha256(token);
+  const row = await env.DB.prepare(
+    "SELECT device_id, owner_uid, device_name, drive_folder_id, paused_at FROM devices WHERE token_hash = ? AND revoked_at IS NULL AND token_expires_at > ?"
+  ).bind(hash, Date.now()).first();
+  if (!row || row.paused_at) return null;
+  return row;
+}
+
+async function ensureDevicePauseColumn(env) {
+  try { await env.DB.prepare("ALTER TABLE devices ADD COLUMN paused_at INTEGER").run(); } catch (error) {}
+}
+
+async function deviceRowByToken(request, env) {
+  const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+  if (!token) return null;
+  await ensureDevicePauseColumn(env);
   const hash = await sha256(token);
   return await env.DB.prepare(
-    "SELECT device_id, owner_uid, device_name, drive_folder_id FROM devices WHERE token_hash = ? AND revoked_at IS NULL AND token_expires_at > ?"
+    "SELECT device_id, owner_uid, revoked_at, paused_at FROM devices WHERE token_hash=? AND token_expires_at>?"
   ).bind(hash, Date.now()).first();
+}
+
+async function driveDelete(env, id) {
+  if (!id) return true;
+  const response = await driveFetch(env, "/files/" + encodeURIComponent(id), { method: "DELETE" });
+  return response.ok || response.status === 404;
+}
+
+async function deleteDriveChildren(env, folderId, failed) {
+  let pageToken = "";
+  do {
+    const query = "'" + folderId + "' in parents and trashed=false";
+    let path = "/files?q=" + encodeURIComponent(query) + "&fields=nextPageToken,files(id,mimeType)&pageSize=100";
+    if (pageToken) path += "&pageToken=" + encodeURIComponent(pageToken);
+    const response = await driveFetch(env, path);
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      failed.push(folderId);
+      return;
+    }
+    const files = body.files || [];
+    const folders = files.filter(file => file.mimeType === "application/vnd.google-apps.folder");
+    const plain = files.filter(file => file.mimeType !== "application/vnd.google-apps.folder");
+    for (let index = 0; index < plain.length; index += 8) {
+      const slice = plain.slice(index, index + 8);
+      const results = await Promise.all(slice.map(file => driveDelete(env, file.id)));
+      slice.forEach((file, item) => { if (!results[item]) failed.push(file.id); });
+    }
+    for (const folder of folders) await deleteDriveChildren(env, folder.id, failed);
+    for (const folder of folders) if (!(await driveDelete(env, folder.id))) failed.push(folder.id);
+    pageToken = body.nextPageToken || "";
+  } while (pageToken);
+}
+
+async function columnValues(env, sql, binds) {
+  try {
+    const rows = await env.DB.prepare(sql).bind(...binds).all();
+    const values = [];
+    for (const row of rows.results || []) {
+      for (const value of Object.values(row)) if (value) values.push(String(value));
+    }
+    return values;
+  } catch (error) {
+    console.error("Device wipe lookup failed", error);
+    return [];
+  }
+}
+
+async function wipeDeviceData(env, uid, deviceId) {
+  await ensureDevicePauseColumn(env);
+  const device = await env.DB.prepare("SELECT device_id, drive_folder_id FROM devices WHERE device_id=? AND owner_uid=?").bind(deviceId, uid).first();
+  if (!device) return null;
+  const failed = [];
+  const known = [...new Set([
+    ...await columnValues(env, "SELECT drive_file_id, original_drive_file_id FROM photos WHERE owner_uid=? AND device_id=?", [uid, deviceId]),
+    ...await columnValues(env, "SELECT drive_file_id, preview_drive_file_id FROM videos WHERE owner_uid=? AND device_id=?", [uid, deviceId]),
+    ...await columnValues(env, "SELECT drive_file_id FROM device_files WHERE owner_uid=? AND device_id=?", [uid, deviceId])
+  ])];
+  for (let index = 0; index < known.length; index += 8) {
+    const slice = known.slice(index, index + 8);
+    const results = await Promise.all(slice.map(id => driveDelete(env, id)));
+    slice.forEach((id, item) => { if (!results[item]) failed.push(id); });
+  }
+  if (device.drive_folder_id) {
+    await deleteDriveChildren(env, device.drive_folder_id, failed);
+    if (!(await driveDelete(env, device.drive_folder_id))) failed.push(device.drive_folder_id);
+  }
+  for (const table of ["photos", "upload_sessions", "videos", "video_commands", "video_upload_sessions", "device_files", "file_upload_sessions", "device_commands"]) {
+    try { await env.DB.prepare("DELETE FROM " + table + " WHERE owner_uid=? AND device_id=?").bind(uid, deviceId).run(); }
+    catch (error) { console.error("Could not clear " + table, error); }
+  }
+  try { await env.DB.prepare("DELETE FROM device_logs WHERE device_id=?").bind(deviceId).run(); } catch (error) {}
+  await env.DB.prepare("UPDATE devices SET revoked_at=?, paused_at=NULL, drive_folder_id=NULL WHERE device_id=? AND owner_uid=?").bind(Date.now(), deviceId, uid).run();
+  return { ok: failed.length === 0, failed };
 }
 async function googleAccessToken(env) {
   const params = new URLSearchParams({
@@ -185,9 +276,10 @@ async function handle(request, env) {
     const token = randomToken(32);
     const tokenHash = await sha256(token);
     const deviceName = String(input.deviceName || "Android device").slice(0, 80);
+    await ensureDevicePauseColumn(env);
     try {
       await env.DB.prepare(
-        "INSERT INTO devices(device_id,owner_uid,device_name,token_hash,created_at,last_seen_at,token_expires_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(device_id) DO UPDATE SET owner_uid=excluded.owner_uid,device_name=excluded.device_name,token_hash=excluded.token_hash,created_at=excluded.created_at,last_seen_at=excluded.last_seen_at,token_expires_at=excluded.token_expires_at,revoked_at=NULL"
+        "INSERT INTO devices(device_id,owner_uid,device_name,token_hash,created_at,last_seen_at,token_expires_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(device_id) DO UPDATE SET owner_uid=excluded.owner_uid,device_name=excluded.device_name,token_hash=excluded.token_hash,created_at=excluded.created_at,last_seen_at=excluded.last_seen_at,token_expires_at=excluded.token_expires_at,revoked_at=NULL,paused_at=NULL"
       ).bind(input.deviceId,claimed.owner_uid,deviceName,tokenHash,now,now,now+DEVICE_TOKEN_TTL_MS).run();
     } catch { return fail("Could not register device", 409); }
     return json({ deviceId: input.deviceId, deviceToken: token, ownerUid: claimed.owner_uid, tokenExpiresAt: now + DEVICE_TOKEN_TTL_MS }, 201);
@@ -200,12 +292,34 @@ async function handle(request, env) {
     return json({ devices: result.results || [] });
   }
 
+  const deviceControl = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)\/(status|pause|resume)$/);
+  if (deviceControl && request.method === "GET" && deviceControl[2] === "status") {
+    const row = await deviceRowByToken(request, env);
+    if (!row || row.device_id !== deviceControl[1]) return fail("Device authentication required", 401);
+    const removed = !!row.revoked_at;
+    const paused = !!row.paused_at && !removed;
+    // The installed Partypark build treats revoked:true or allowed:false as
+    // "wipe every local preference", including Watch Together rooms. Pause and
+    // delete are reported on new fields so that build keeps its rooms.
+    return json({ allowed: true, revoked: false, paused, removed });
+  }
+  if (deviceControl && request.method === "POST" && (deviceControl[2] === "pause" || deviceControl[2] === "resume")) {
+    const uid = await ownerUid(request, env);
+    if (!uid) return fail("Owner authentication required", 401);
+    await ensureDevicePauseColumn(env);
+    const owned = await env.DB.prepare("SELECT device_id FROM devices WHERE device_id=? AND owner_uid=? AND revoked_at IS NULL").bind(deviceControl[1], uid).first();
+    if (!owned) return fail("Device not found", 404);
+    await env.DB.prepare("UPDATE devices SET paused_at=? WHERE device_id=? AND owner_uid=?").bind(deviceControl[2] === "pause" ? Date.now() : null, deviceControl[1], uid).run();
+    return json({ ok: true, paused: deviceControl[2] === "pause" });
+  }
+
   const revokeMatch = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)$/);
   if (revokeMatch && request.method === "DELETE") {
     const uid = await ownerUid(request, env);
     if (!uid) return fail("Owner authentication required", 401);
-    await env.DB.prepare("UPDATE devices SET revoked_at=? WHERE device_id=? AND owner_uid=?").bind(Date.now(),revokeMatch[1],uid).run();
-    return json({ ok: true });
+    const outcome = await wipeDeviceData(env, uid, revokeMatch[1]);
+    if (!outcome) return fail("Device not found", 404);
+    return json({ ok: outcome.ok, failed: outcome.failed });
   }
 
   const photoListMatch = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)\/photos$/);
