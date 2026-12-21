@@ -2111,16 +2111,49 @@ document.getElementById('files-upload-btn').addEventListener('click', () => {
     showStatus('Select a file first');
     return;
   }
-  const action = paths.length === 1 ? 'upload' : 'upload-many';
-  const payload = paths.length === 1 ? paths[0] : paths.join('\n');
-  requestFileCommand(action, payload).then(() => {
+  if (paths.length > 100) {
+    showStatus('Select 100 files or fewer at a time');
+    return;
+  }
+  uploadSelectedFiles(paths);
+});
+
+async function uploadSelectedFiles(paths) {
+  const uploadButton = document.getElementById('files-upload-btn');
+  const note = document.getElementById('files-note');
+  if (uploadButton) {
+    uploadButton.disabled = true;
+    uploadButton.textContent = 'Sending…';
+  }
+  let sent = 0;
+  try {
+    for (let index = 0; index < paths.length; index += 1) {
+      const label = `${index + 1} of ${paths.length}`;
+      if (note) note.textContent = `Sending ${label}…`;
+      showStatus(`Sending ${label}…`);
+      // One command per file. The combined upload-many command never reached the phone log.
+      await database.ref(`commands/${currentDeviceId}`).push(`files:upload:${paths[index]}`);
+      sent += 1;
+      if (index < paths.length - 1) await new Promise(resolve => setTimeout(resolve, 400));
+    }
+    const done = sent === 1
+      ? 'Upload sent. The phone will process that file. Open Log to watch it.'
+      : `Sent ${sent} files. The phone uploads them one by one. Open Log to watch them.`;
+    if (note) note.textContent = done;
+    showStatus(done);
     selectedFilePath = '';
     selectedFilePaths.clear();
     fileSelectMode = false;
+  } catch (error) {
+    const failed = `Sent ${sent} of ${paths.length}. ${error.message || 'Could not send the rest.'}`;
+    if (note) note.textContent = failed;
+    showStatus(failed);
+  } finally {
+    if (uploadButton) uploadButton.disabled = false;
     updateFileButtons();
     if (lastFileListing) renderFileList(lastFileListing);
-  });
-});
+  }
+}
 document.getElementById('files-backup-btn').addEventListener('click', () => {
   requestFileCommand('watch', filePath);
 });
