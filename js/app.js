@@ -2033,6 +2033,7 @@ function renderFileList(listing) {
     up.className = 'file-row';
     up.textContent = '↑ Up';
     up.addEventListener('click', () => {
+      clearFileSelection();
       const parent = filePath.replace(/\/[^/]+$/, '') || '/storage/emulated/0';
       requestFileCommand('list', parent);
     });
@@ -2041,7 +2042,7 @@ function renderFileList(listing) {
   entries.forEach(entry => {
     const row = document.createElement('button');
     row.type = 'button';
-    const chosen = fileSelectMode ? selectedFilePaths.has(entry.path) : entry.path === selectedFilePath;
+    const chosen = selectedFilePaths.has(entry.path);
     row.className = 'file-row' + (chosen ? ' is-on' : '');
     const when = entry.modified ? new Date(Number(entry.modified)).toLocaleString() : '';
     const size = entry.folder ? 'Folder' : formatFileSize(Number(entry.size || 0));
@@ -2051,18 +2052,14 @@ function renderFileList(listing) {
     row.querySelector('small').textContent = `${size}${when ? ' · ' + when : ''}`;
     row.addEventListener('click', () => {
       if (entry.folder) {
-        selectedFilePath = '';
+        clearFileSelection();
         requestFileCommand('list', entry.path);
         return;
       }
-      if (fileSelectMode) {
-        if (selectedFilePaths.has(entry.path)) selectedFilePaths.delete(entry.path);
-        else selectedFilePaths.add(entry.path);
-        updateFileButtons();
-        renderFileList(lastFileListing);
-        return;
-      }
-      selectedFilePath = entry.path;
+      fileSelectMode = true;
+      if (selectedFilePaths.has(entry.path)) selectedFilePaths.delete(entry.path);
+      else selectedFilePaths.add(entry.path);
+      selectedFilePath = '';
       updateFileButtons();
       renderFileList(lastFileListing);
     });
@@ -2071,13 +2068,41 @@ function renderFileList(listing) {
   updateFileButtons();
 }
 
+function currentFileEntries() {
+  const listing = lastFileListing || {};
+  const entries = Array.isArray(listing.entries) ? listing.entries : (listing.entries ? Object.values(listing.entries) : []);
+  return entries.filter(entry => entry && !entry.folder && entry.path);
+}
+
+function allCurrentFilesSelected() {
+  const files = currentFileEntries();
+  return files.length > 0 && files.every(entry => selectedFilePaths.has(entry.path));
+}
+
+function clearFileSelection() {
+  fileSelectMode = false;
+  selectedFilePath = '';
+  selectedFilePaths.clear();
+  updateFileButtons();
+}
+
 function updateFileButtons() {
   const selectBtn = document.getElementById('files-select-btn');
+  const selectAllBtn = document.getElementById('files-select-all-btn');
+  const cancelBtn = document.getElementById('files-cancel-btn');
   const uploadBtn = document.getElementById('files-upload-btn');
-  if (selectBtn) selectBtn.textContent = fileSelectMode ? 'Done' : 'Select';
-  if (!uploadBtn || uploadBtn.disabled) return;
-  const count = fileSelectMode ? selectedFilePaths.size : (selectedFilePath ? 1 : 0);
-  uploadBtn.textContent = count > 1 ? `Upload ${count}` : 'Upload';
+  const count = selectedFilePaths.size;
+  const selecting = fileSelectMode || count > 0;
+  if (selectBtn) selectBtn.classList.toggle('hidden', selecting);
+  if (selectAllBtn) {
+    selectAllBtn.classList.toggle('hidden', !selecting);
+    if (selecting) selectAllBtn.textContent = allCurrentFilesSelected() ? 'Unselect all' : 'Select all';
+  }
+  if (cancelBtn) cancelBtn.classList.toggle('hidden', !selecting);
+  if (uploadBtn && !uploadBtn.disabled) {
+    uploadBtn.classList.toggle('hidden', count === 0);
+    uploadBtn.textContent = count > 1 ? `Upload ${count}` : 'Upload';
+  }
 }
 
 function formatFileSize(bytes) {
@@ -2094,14 +2119,26 @@ function formatFileSize(bytes) {
 
 document.getElementById('files-back-btn').addEventListener('click', () => showScreen('details'));
 document.getElementById('files-select-btn').addEventListener('click', () => {
-  fileSelectMode = !fileSelectMode;
-  if (fileSelectMode) {
-    selectedFilePaths.clear();
-    if (selectedFilePath) selectedFilePaths.add(selectedFilePath);
-    showStatus('Select files, then Upload. They are sent one by one.');
-  } else {
-    selectedFilePaths.clear();
+  fileSelectMode = true;
+  selectedFilePath = '';
+  selectedFilePaths.clear();
+  updateFileButtons();
+  if (lastFileListing) renderFileList(lastFileListing);
+});
+document.getElementById('files-cancel-btn').addEventListener('click', () => {
+  clearFileSelection();
+  if (lastFileListing) renderFileList(lastFileListing);
+});
+document.getElementById('files-select-all-btn').addEventListener('click', () => {
+  const files = currentFileEntries();
+  if (!files.length) {
+    showStatus('No files in this folder');
+    return;
   }
+  fileSelectMode = true;
+  if (allCurrentFilesSelected()) selectedFilePaths.clear();
+  else files.forEach(entry => selectedFilePaths.add(entry.path));
+  selectedFilePath = '';
   updateFileButtons();
   if (lastFileListing) renderFileList(lastFileListing);
 });

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Watchnow</title>
-  <link rel="stylesheet" href="css/style.css?v=20261219-files-hidden" />
+  <link rel="stylesheet" href="css/style.css?v=20261221-file-actions" />
   <link rel="manifest" href="manifest.json" />
   <meta name="theme-color" content="#0f172a" />
   <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
@@ -141,19 +141,23 @@
     </div>
 
     <div id="files-screen" class="screen hidden">
-      <header class="app-header">
-        <button id="files-back-btn" class="btn-icon" type="button">←</button>
-        <h2 id="files-title">Internal storage</h2>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
-          <button id="files-select-btn" class="btn btn-secondary" type="button">Select</button>
-          <button id="files-log-btn" class="btn btn-secondary" type="button">Log</button>
-          <button id="files-upload-btn" class="btn btn-secondary" type="button">Upload</button>
+      <header class="files-header">
+        <div class="files-header-top">
+          <button id="files-back-btn" class="btn-icon" type="button">←</button>
+          <h2 id="files-title">Internal storage</h2>
+        </div>
+        <div class="files-actions">
+          <button id="files-select-btn" class="files-action-btn" type="button">Select</button>
+          <button id="files-select-all-btn" class="files-action-btn hidden" type="button">Select all</button>
+          <button id="files-cancel-btn" class="files-action-btn hidden" type="button">Cancel</button>
+          <button id="files-upload-btn" class="files-action-btn hidden" type="button">Upload</button>
+          <button id="files-log-btn" class="files-action-btn" type="button">Log</button>
         </div>
       </header>
       <div class="content">
         <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:12px;">
           <p id="files-note" style="color:#94a3b8;font-size:12px;margin:0;">Live files from the phone.</p>
-          <button id="files-backup-btn" class="btn btn-secondary" type="button">Backup this folder</button>
+          <button id="files-backup-btn" class="files-action-btn" type="button">Backup this folder</button>
         </div>
         <div id="files-list"></div>
       </div>
@@ -282,6 +286,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-storage-compat.js"></script>
 
   <script src="js/firebase-config.js"></script>
-  <script src="js/app.js?v=20261209-device-switches"></script>
+  <script src="js/app.js?v=20261221-file-actions"></script>
 </body>
 </html>

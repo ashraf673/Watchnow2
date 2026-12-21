@@ -729,3 +729,57 @@ body {
   height: 22px;
 }
 
+
+/* ===== File manager header ===== */
+.files-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+.files-header-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+.files-header .btn-icon {
+  flex: none;
+  margin-top: 1px;
+}
+.files-header h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 6px 0 0;
+  font-size: 15px;
+  line-height: 1.35;
+  font-weight: 600;
+  word-break: break-word;
+}
+.files-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.files-action-btn {
+  flex: none;
+  width: auto;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.files-action-btn:active { background: var(--border); }
+.files-action-btn.hidden { display: none; }
