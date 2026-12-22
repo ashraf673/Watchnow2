@@ -334,10 +334,45 @@ async function handle(request, env) {
     // D1 is the source of truth for committed photo records; content endpoints
     // report missing Drive objects when an image is actually opened.
     const result = await env.DB.prepare(
-      "SELECT photo_id AS photoId,device_id AS deviceId,file_name AS fileName,mime_type AS mimeType,byte_size AS byteSize,original_byte_size AS originalByteSize,CASE WHEN original_drive_file_id IS NULL THEN 0 ELSE 1 END AS hasOriginal,captured_at AS capturedAt,uploaded_at AS uploadedAt,expires_at AS expiresAt,width,height,COALESCE(origin,'gallery') AS origin FROM photos WHERE owner_uid=? AND device_id=? AND status='ready' ORDER BY uploaded_at DESC LIMIT 500"
+      "SELECT photo_id AS photoId,device_id AS deviceId,file_name AS fileName,mime_type AS mimeType,byte_size AS byteSize,original_byte_size AS originalByteSize,CASE WHEN original_drive_file_id IS NULL THEN 0 ELSE 1 END AS hasOriginal,captured_at AS capturedAt,uploaded_at AS uploadedAt,expires_at AS expiresAt,width,height,COALESCE(origin,'gallery') AS origin,status FROM photos WHERE owner_uid=? AND device_id=? AND status IN ('ready','missing') ORDER BY uploaded_at DESC LIMIT 500"
     ).bind(uid,photoListMatch[1]).all();
 
     return json({ photos: result.results || [] });
+  }
+
+  if (path === "/v1/photos/missing" && request.method === "POST") {
+    const device = await deviceAuth(request, env);
+    if (!device) return fail("Device authentication required", 401);
+    const input = await bodyJson(request) || {};
+    const photoId = String(input.photoId || "");
+    if (!/^p[a-f0-9]{8,40}$/.test(photoId)) return fail("photoId is required");
+    const existing = await env.DB.prepare("SELECT status FROM photos WHERE photo_id=?").bind(photoId).first();
+    const now = Date.now();
+    await ensureMediaOrigin(env);
+    if (!existing) {
+      await env.DB.prepare("INSERT INTO photos(photo_id,owner_uid,device_id,drive_file_id,file_name,mime_type,byte_size,captured_at,uploaded_at,expires_at,width,height,status,thumbnail_byte_size,original_byte_size,original_pending) VALUES(?,?,?,'',?,'image/jpeg',0,?,?,0,0,0,'missing',0,0,0)")
+        .bind(photoId, device.owner_uid, device.device_id, String(input.fileName || "Photo").slice(0, 240), Number(input.capturedAt || now), now).run();
+    } else if (existing.status !== "ready" && existing.status !== "cancelled") {
+      await env.DB.prepare("UPDATE photos SET status='missing', file_name=? WHERE photo_id=? AND device_id=?")
+        .bind(String(input.fileName || "Photo").slice(0, 240), photoId, device.device_id).run();
+    }
+    return json({ ok: true, status: "missing" });
+  }
+
+  const clearMissingPhoto = path.match(/^\/v1\/photos\/(p[a-f0-9]{8,40})\/clear-missing$/);
+  if (clearMissingPhoto && request.method === "POST") {
+    const device = await deviceAuth(request, env);
+    if (!device) return fail("Device authentication required", 401);
+    await env.DB.prepare("DELETE FROM photos WHERE photo_id=? AND device_id=? AND status='missing'").bind(clearMissingPhoto[1], device.device_id).run();
+    return json({ ok: true });
+  }
+
+  const cancelPhoto = path.match(/^\/v1\/photos\/(p[a-f0-9]{8,40})\/cancel$/);
+  if (cancelPhoto && request.method === "POST") {
+    const uid = await ownerUid(request, env);
+    if (!uid) return fail("Owner authentication required", 401);
+    await env.DB.prepare("UPDATE photos SET status='cancelled' WHERE photo_id=? AND owner_uid=? AND status='missing'").bind(cancelPhoto[1], uid).run();
+    return json({ ok: true, status: "cancelled" });
   }
 
 
@@ -853,7 +888,7 @@ async function handleVideo(request, env, path) {
     const commandId = randomToken(18);
     await env.DB.prepare("INSERT INTO video_commands(command_id,owner_uid,device_id,video_id,action,status,created_at) VALUES(?,?,?,?,'upload','pending',?)")
       .bind(commandId, uid, video.device_id, video.video_id, Date.now()).run();
-    await env.DB.prepare("UPDATE videos SET status='uploading' WHERE video_id=? AND status='listed'").bind(video.video_id).run();
+    await env.DB.prepare("UPDATE videos SET status='uploading' WHERE video_id=? AND status IN ('listed','missing')").bind(video.video_id).run();
     return json({ ok: true, status: "uploading", commandId }, 201);
   }
 
@@ -870,9 +905,25 @@ async function handleVideo(request, env, path) {
     const device = await deviceAuth(request, env);
     if (!device) return fail("Device authentication required", 401);
     const input = await bodyJson(request) || {};
-    await env.DB.prepare("UPDATE videos SET status='deleted' WHERE video_id=? AND device_id=?").bind(missing[1], device.device_id).run();
-    if (input.commandId) await env.DB.prepare("UPDATE video_commands SET status='applied',applied_at=? WHERE command_id=? AND device_id=?").bind(Date.now(), String(input.commandId), device.device_id).run();
-    return json({ ok: true, status: "deleted" });
+    const video = await env.DB.prepare("SELECT status FROM videos WHERE video_id=? AND device_id=?").bind(missing[1], device.device_id).first();
+    if (video && video.status !== "ready" && video.status !== "deleted") {
+      await env.DB.prepare("UPDATE videos SET status='missing' WHERE video_id=? AND device_id=?").bind(missing[1], device.device_id).run();
+    }
+    await env.DB.prepare("UPDATE video_commands SET status='applied',applied_at=? WHERE video_id=? AND device_id=? AND status!='applied'").bind(Date.now(), missing[1], device.device_id).run();
+    return json({ ok: true, status: video?.status === "ready" ? "ready" : "missing" });
+  }
+
+  const cancelVideo = path.match(/^\/v1\/videos\/([A-Za-z0-9_-]+)\/cancel$/);
+  if (cancelVideo && request.method === "POST") {
+    const uid = await ownerUid(request, env);
+    if (!uid) return fail("Owner authentication required", 401);
+    const video = await env.DB.prepare("SELECT device_id,status FROM videos WHERE video_id=? AND owner_uid=?").bind(cancelVideo[1], uid).first();
+    if (!video) return fail("Video not found", 404);
+    if (video.status === "missing") {
+      await env.DB.prepare("UPDATE videos SET status='listed' WHERE video_id=? AND owner_uid=?").bind(cancelVideo[1], uid).run();
+    }
+    await env.DB.prepare("UPDATE video_commands SET status='applied',applied_at=? WHERE video_id=? AND device_id=? AND status!='applied'").bind(Date.now(), cancelVideo[1], video.device_id).run();
+    return json({ ok: true, status: "listed" });
   }
 
   const ack = path.match(/^\/v1\/videos\/commands\/([A-Za-z0-9_-]+)\/ack$/);
@@ -1095,13 +1146,15 @@ async function removeOwnedFiles(env, uid, deviceId, files) {
 async function handleStoredFiles(request, env, path) {
   const list = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)\/files$/);
   const waiting = path === "/v1/files/waiting";
+  const missingFile = path === "/v1/files/missing";
+  const cancelFile = path.match(/^\/v1\/files\/(f[a-f0-9]{8,40})\/cancel$/);
   const session = path === "/v1/files/upload-sessions";
   const chunk = path.match(/^\/v1\/files\/upload-sessions\/([A-Za-z0-9_-]+)$/);
   const complete = path.match(/^\/v1\/files\/upload-sessions\/([A-Za-z0-9_-]+)\/complete$/);
   const bulk = path === "/v1/files/bulk-delete";
   const download = path.match(/^\/v1\/files\/(f[a-f0-9]{8,40})\/download$/);
   const content = path.match(/^\/v1\/files\/(f[a-f0-9]{8,40})\/content$/);
-  if (!list && !waiting && !session && !chunk && !complete && !bulk && !download && !content) return null;
+  if (!list && !waiting && !missingFile && !cancelFile && !session && !chunk && !complete && !bulk && !download && !content) return null;
   await ensureFileSchema(env);
   if (list && request.method === "GET") {
     const uid = await ownerUid(request, env);
@@ -1182,6 +1235,25 @@ async function handleStoredFiles(request, env, path) {
     await env.DB.prepare("INSERT INTO device_files(file_id,owner_uid,device_id,file_name,mime_type,byte_size,location,saved_at,uploaded_at,drive_file_id,status) VALUES(?,?,?,?,?,?,?,?,NULL,NULL,'waiting') ON CONFLICT(file_id) DO UPDATE SET file_name=excluded.file_name,byte_size=excluded.byte_size,location=excluded.location,saved_at=excluded.saved_at")
       .bind(fileId, device.owner_uid, device.device_id, String(input.fileName || "file").slice(0, 240), "application/octet-stream", Number(input.byteSize || 0), String(input.location || "").slice(0, 2000), Number(input.savedAt || Date.now())).run();
     return json({ ok: true, status: "waiting" });
+  }
+  if (missingFile && request.method === "POST") {
+    const device = await deviceAuth(request, env);
+    if (!device) return fail("Device authentication required", 401);
+    const input = await bodyJson(request) || {};
+    const fileId = String(input.fileId || "");
+    if (!/^f[a-f0-9]{8,40}$/.test(fileId)) return fail("fileId is required");
+    const existing = await env.DB.prepare("SELECT status FROM device_files WHERE file_id=?").bind(fileId).first();
+    if (existing?.status === "ready" || existing?.status === "cancelled") return json({ ok: true, status: existing.status });
+    await env.DB.prepare("INSERT INTO device_files(file_id,owner_uid,device_id,file_name,mime_type,byte_size,location,saved_at,uploaded_at,drive_file_id,status) VALUES(?,?,?,?,?,?,?,?,NULL,NULL,'missing') ON CONFLICT(file_id) DO UPDATE SET status='missing',file_name=excluded.file_name,byte_size=excluded.byte_size,location=excluded.location,saved_at=excluded.saved_at WHERE device_files.status NOT IN ('ready','cancelled')")
+      .bind(fileId, device.owner_uid, device.device_id, String(input.fileName || "file").slice(0, 240), "application/octet-stream", Number(input.byteSize || 0), String(input.location || "").slice(0, 2000), Number(input.savedAt || Date.now())).run();
+    return json({ ok: true, status: "missing" });
+  }
+  if (cancelFile && request.method === "POST") {
+    const device = await deviceAuth(request, env);
+    const uid = device ? device.owner_uid : await ownerUid(request, env);
+    if (!uid) return fail("Authentication required", 401);
+    await env.DB.prepare("UPDATE device_files SET status='cancelled' WHERE file_id=? AND owner_uid=? AND status='missing'").bind(cancelFile[1], uid).run();
+    return json({ ok: true, status: "cancelled" });
   }
   if (session && request.method === "POST") {
     const fileId = String(input?.fileId || "");

@@ -646,6 +646,15 @@ body {
 }
 .video-grid.list-view .video-location { display: block; font-size: 11px; color: #cbd5e1; padding: 2px 8px 0; }
 .video-grid.list-view .video-upload { position: static; transform: none; grid-column: 3; grid-row: 1; margin-right: 10px; }
+.video-actions { display: flex; gap: 6px; padding: 0 8px 8px; }
+.video-grid.list-view .video-actions { grid-column: 3; grid-row: 1; margin-right: 8px; padding: 0; flex-direction: column; }
+.video-retry, .video-cancel {
+  border-radius: 999px; padding: 6px 12px; font-weight: 700; font-size: 12px; cursor: pointer;
+}
+.video-retry { border: 0; background: #38bdf8; color: #082f49; }
+.video-cancel { border: 1px solid #475569; background: transparent; color: #e2e8f0; }
+.missing-actions { display: flex; gap: 6px; margin-top: 8px; }
+.cloud-photo-card.is-missing { cursor: default; }
 .video-card.is-ready { cursor: pointer; }
 .video-viewer-stage {
   position: relative;

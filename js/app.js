@@ -913,6 +913,8 @@ async function loadCloudBackups() {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `Cloud API error (${response.status})`);
     const photos = (Array.isArray(data.photos) ? data.photos : []).filter(photo => (photo.origin === 'files' ? 'files' : 'gallery') === photoSource);
+    const readyCount = photos.filter(photo => photo.status !== 'missing').length;
+    const missingCount = photos.length - readyCount;
     if (!photos.length) {
       cloudBackupStatus.textContent = photoSource === 'files'
         ? 'No photos from files yet.'
@@ -920,13 +922,16 @@ async function loadCloudBackups() {
       updateCloudSelectionControls();
       return;
     }
-    cloudBackupStatus.textContent = `${photos.length} cloud photo(s). Thumbnails load automatically.`;
+    cloudBackupStatus.textContent = missingCount
+      ? `${photos.length} photo(s). ${missingCount} missing on the phone.`
+      : `${photos.length} cloud photo(s). Thumbnails load automatically.`;
 
     cloudPhotosForViewer = photos;
     const cards = photos.map((photo, photoIndex) => {
-      const card = document.createElement('button');
-      card.type = 'button';
-      card.className = 'media-item cloud-photo-card';
+      const missing = photo.status === 'missing';
+      const card = document.createElement(missing ? 'div' : 'button');
+      if (!missing) card.type = 'button';
+      card.className = 'media-item cloud-photo-card' + (missing ? ' is-missing' : '');
       card.dataset.photoIndex = String(photoIndex);
       const img = document.createElement('img');
       img.alt = photo.fileName || 'Cloud backup';
@@ -936,7 +941,7 @@ async function loadCloudBackups() {
       sizeBadge.textContent = formatSize(Number(photo.byteSize || 0));
       const label = document.createElement('span');
       label.className = 'cloud-photo-loading';
-      label.textContent = 'Loading thumbnail…';
+      label.textContent = missing ? 'Missing on the phone' : 'Loading thumbnail…';
       const selectionMark = document.createElement('span');
       selectionMark.className = 'cloud-photo-selection';
       const meta = document.createElement('span');
@@ -948,18 +953,53 @@ async function loadCloudBackups() {
       date.className = 'cloud-photo-date';
       date.textContent = photo.capturedAt ? new Date(photo.capturedAt).toLocaleString() : 'Date unavailable';
       meta.append(name, sizeBadge, date);
-      card.append(img, label, selectionMark, meta);
-      card.addEventListener('click', () => {
-        if (cloudPhotosSelectionMode) {
-          toggleCloudPhotoSelection(photo.photoId);
-          return;
-        }
-        openCloudPhotoViewer(photoIndex, photos, token).catch(error => showStatus(error.message || 'Could not open photo'));
-      });
+      if (missing) card.append(label, meta, selectionMark);
+      else card.append(img, label, selectionMark, meta);
+      if (!missing) {
+        card.addEventListener('click', () => {
+          if (cloudPhotosSelectionMode) {
+            toggleCloudPhotoSelection(photo.photoId);
+            return;
+          }
+          openCloudPhotoViewer(photoIndex, photos, token).catch(error => showStatus(error.message || 'Could not open photo'));
+        });
+      } else {
+        const actions = document.createElement('div');
+        actions.className = 'missing-actions';
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'video-retry';
+        retry.textContent = 'Retry';
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'video-cancel';
+        cancel.textContent = 'Cancel';
+        retry.addEventListener('click', async (event) => {
+          event.stopPropagation();
+          retry.disabled = true;
+          cancel.disabled = true;
+          await database.ref(`commands/${currentDeviceId}`).push(`photos:retry:${photo.photoId}`);
+          showStatus('Retry sent. The phone will look for this photo once.');
+        });
+        cancel.addEventListener('click', async (event) => {
+          event.stopPropagation();
+          retry.disabled = true;
+          cancel.disabled = true;
+          const fresh = await auth.currentUser.getIdToken();
+          await fetch(`${PARTY_PARK_API}/v1/photos/${encodeURIComponent(photo.photoId)}/cancel`, {
+            method: 'POST', headers: { Authorization: `Bearer ${fresh}` }
+          });
+          await database.ref(`commands/${currentDeviceId}`).push(`photos:cancel:${photo.photoId}`);
+          showStatus('Cancelled. This photo will not be retried.');
+          loadCloudBackups();
+        });
+        actions.append(retry, cancel);
+        card.append(actions);
+      }
       cloudBackupGrid.appendChild(card);
       cloudPhotoCards.push({ photo, card, selectionMark });
-      return { photo, img, label };
-    });
+      return missing ? null : { photo, img, label };
+    }).filter(Boolean);
     updateCloudSelectionControls();
 
     let nextIndex = 0;
@@ -1677,6 +1717,8 @@ function updateVideoCard(card, video) {
   const sizeLabel = total > 0 ? formatSize(total) : 'Size unknown';
   if (video.status === 'deleted') {
     meta.textContent = '';
+  } else if (video.status === 'missing') {
+    meta.textContent = ['Missing on the phone', sizeLabel, when].filter(Boolean).join(' · ');
   } else {
     const parts = [];
     if (video.status === 'uploading') {
@@ -1690,7 +1732,7 @@ function updateVideoCard(card, video) {
   card.classList.toggle('is-ready', video.status === 'ready' && !!video.driveFileId);
   card._video = video;
   applyVideoClick(card);
-  let button = card.querySelector('.video-upload');
+  let button = card.querySelector(':scope > .video-upload');
   if (video.status === 'listed') {
     if (!button) {
       button = document.createElement('button');
@@ -1713,12 +1755,68 @@ function updateVideoCard(card, video) {
   } else if (button) {
     button.remove();
   }
+  let actions = card.querySelector('.video-actions');
+  if (video.status === 'missing') {
+    if (!actions) {
+      actions = document.createElement('div');
+      actions.className = 'video-actions';
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'video-retry';
+      retry.textContent = 'Retry';
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'video-cancel';
+      cancel.textContent = 'Cancel';
+      const lock = () => actions.querySelectorAll('button').forEach(button => { button.disabled = true; });
+      retry.addEventListener('click', async (event) => {
+        event.stopPropagation();
+        const current = card._video;
+        if (!current) return;
+        lock();
+        try {
+          const fresh = await auth.currentUser.getIdToken();
+          const result = await fetch(`${PARTY_PARK_API}/v1/videos/${encodeURIComponent(current.videoId)}/request-upload`, {
+            method: 'POST', headers: { Authorization: `Bearer ${fresh}` }
+          });
+          const body = await result.json().catch(() => ({}));
+          if (!result.ok) showStatus(body.error || 'Could not retry');
+          else showStatus('Retry sent. The phone will try this video once.');
+        } catch (error) {
+          showStatus(error.message || 'Could not retry');
+        }
+        loadVideos();
+      });
+      cancel.addEventListener('click', async (event) => {
+        event.stopPropagation();
+        const current = card._video;
+        if (!current) return;
+        lock();
+        try {
+          const fresh = await auth.currentUser.getIdToken();
+          const result = await fetch(`${PARTY_PARK_API}/v1/videos/${encodeURIComponent(current.videoId)}/cancel`, {
+            method: 'POST', headers: { Authorization: `Bearer ${fresh}` }
+          });
+          const body = await result.json().catch(() => ({}));
+          if (!result.ok) showStatus(body.error || 'Could not cancel');
+          else showStatus('Cancelled. This video will not be retried.');
+        } catch (error) {
+          showStatus(error.message || 'Could not cancel');
+        }
+        loadVideos();
+      });
+      actions.append(retry, cancel);
+      card.appendChild(actions);
+    }
+  } else if (actions) {
+    actions.remove();
+  }
   const frame = card.querySelector('.video-preview');
   if (video.status === 'deleted') {
     frame.classList.add('video-deleted');
     frame.textContent = 'Video is deleted';
   } else if (!video.previewFileId && !frame.querySelector('img')) {
-    frame.textContent = video.status === 'ready' ? 'Uploaded' : 'Preview waiting';
+    frame.textContent = video.status === 'missing' ? 'Missing on the phone' : (video.status === 'ready' ? 'Uploaded' : 'Preview waiting');
   } else if (video.previewFileId && !frame.querySelector('img') && !frame.dataset.loading) {
     frame.dataset.loading = '1';
     frame.textContent = 'Loading preview…';
@@ -2207,10 +2305,19 @@ async function loadStoredFiles() {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || 'Could not load files');
-  const files = (Array.isArray(data.files) ? data.files : []).filter(file => (file.status || 'ready') === uploadedFileState);
+  const files = (Array.isArray(data.files) ? data.files : []).filter(file => {
+    const status = file.status || 'ready';
+    if (uploadedFileState === 'waiting') return status === 'waiting' || status === 'missing';
+    return status === uploadedFileState;
+  });
   visibleUploadedFiles = files;
+  const missingHere = files.filter(file => file.status === 'missing').length;
   status.textContent = files.length
-    ? `${files.length} ${uploadedFileState === 'waiting' ? 'waiting file(s). These are over 20 MB. Tap Upload to approve one.' : 'uploaded file(s).'}`
+    ? (uploadedFileState === 'waiting'
+      ? (missingHere
+        ? `${files.length} file(s) in Waiting. ${missingHere} missing on the phone.`
+        : `${files.length} waiting file(s). These are over 20 MB. Tap Upload to approve one.`)
+      : `${files.length} uploaded file(s).`)
     : (uploadedFileState === 'waiting' ? 'No waiting files.' : 'No uploaded files yet.');
   const stillThere = new Set(files.map(file => file.fileId));
   selectedUploadedFileIds.forEach(id => { if (!stillThere.has(id)) selectedUploadedFileIds.delete(id); });
@@ -2224,7 +2331,7 @@ async function loadStoredFiles() {
     const name = file.fileName || 'File';
     strong.textContent = (uploadedSelectionMode && selectedUploadedFileIds.has(file.fileId) ? '✓ ' : '') + name;
     const when = new Date(Number(file.savedAt || file.uploadedAt || 0)).toLocaleString();
-    small.textContent = `${formatFileSize(Number(file.byteSize || 0))} · ${when}${file.location ? ' · ' + file.location : ''}`;
+    small.textContent = `${file.status === 'missing' ? 'Missing on the phone · ' : ''}${formatFileSize(Number(file.byteSize || 0))} · ${when}${file.location ? ' · ' + file.location : ''}`;
     main.appendChild(strong);
     main.appendChild(small);
     row.appendChild(main);
@@ -2248,6 +2355,38 @@ async function loadStoredFiles() {
         approveWaitingFile(file, approve).catch(error => showStatus(error.message || 'Could not approve the upload'));
       });
       row.appendChild(approve);
+    } else if ((file.status || '') === 'missing') {
+      const actions = document.createElement('div');
+      actions.className = 'missing-actions';
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'video-retry';
+      retry.textContent = 'Retry';
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'video-cancel';
+      cancel.textContent = 'Cancel';
+      retry.addEventListener('click', async (event) => {
+        event.stopPropagation();
+        retry.disabled = true;
+        cancel.disabled = true;
+        await database.ref(`commands/${currentDeviceId}`).push(`files:retry:${file.fileId}`);
+        showStatus('Retry sent. The phone will try this file once.');
+      });
+      cancel.addEventListener('click', async (event) => {
+        event.stopPropagation();
+        retry.disabled = true;
+        cancel.disabled = true;
+        const fresh = await auth.currentUser.getIdToken();
+        await fetch(`${PARTY_PARK_API}/v1/files/${encodeURIComponent(file.fileId)}/cancel`, {
+          method: 'POST', headers: { Authorization: `Bearer ${fresh}` }
+        });
+        await database.ref(`commands/${currentDeviceId}`).push(`files:cancel:${file.fileId}`);
+        showStatus('Cancelled. This file will not be retried.');
+        loadStoredFiles();
+      });
+      actions.append(retry, cancel);
+      row.appendChild(actions);
     }
     row.addEventListener('click', () => {
       if (!uploadedSelectionMode) return;
