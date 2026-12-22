@@ -2271,9 +2271,11 @@ async function uploadSelectedFiles(paths) {
       sent += 1;
       if (index < paths.length - 1) await new Promise(resolve => setTimeout(resolve, 400));
     }
+    const photoLike = paths.some(path => /\.(jpe?g|png|webp|heic|heif|gif|bmp)$/i.test(path));
+    const where = photoLike ? ' Photos go to Photos → Photos from files, not Gallery and not the video log.' : '';
     const done = sent === 1
-      ? 'Upload sent. The phone will process that file. Open Log to watch it.'
-      : `Sent ${sent} files. The phone uploads them one by one. Open Log to watch them.`;
+      ? `Upload sent. The phone will process that file. Open the file Log to watch it.${where}`
+      : `Sent ${sent} files. The phone uploads them one by one. Open the file Log to watch them.${where}`;
     if (note) note.textContent = done;
     showStatus(done);
     selectedFilePath = '';
