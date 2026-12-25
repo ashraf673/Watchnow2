@@ -139,20 +139,26 @@ async function wipeDeviceData(env, uid, deviceId) {
   const device = await env.DB.prepare("SELECT device_id, drive_folder_id FROM devices WHERE device_id=? AND owner_uid=?").bind(deviceId, uid).first();
   if (!device) return null;
   const failed = [];
-  const known = [...new Set([
-    ...await columnValues(env, "SELECT drive_file_id, original_drive_file_id FROM photos WHERE owner_uid=? AND device_id=?", [uid, deviceId]),
-    ...await columnValues(env, "SELECT drive_file_id, preview_drive_file_id FROM videos WHERE owner_uid=? AND device_id=?", [uid, deviceId]),
-    ...await columnValues(env, "SELECT drive_file_id FROM device_files WHERE owner_uid=? AND device_id=?", [uid, deviceId])
-  ])];
-  for (let index = 0; index < known.length; index += 8) {
-    const slice = known.slice(index, index + 8);
-    const results = await Promise.all(slice.map(id => driveDelete(env, id)));
-    slice.forEach((id, item) => { if (!results[item]) failed.push(id); });
+  try {
+    const known = [...new Set([
+      ...await columnValues(env, "SELECT drive_file_id, original_drive_file_id FROM photos WHERE owner_uid=? AND device_id=?", [uid, deviceId]),
+      ...await columnValues(env, "SELECT drive_file_id, preview_drive_file_id FROM videos WHERE owner_uid=? AND device_id=?", [uid, deviceId]),
+      ...await columnValues(env, "SELECT drive_file_id FROM device_files WHERE owner_uid=? AND device_id=?", [uid, deviceId])
+    ])];
+    // Smaller batches so a large device does not exhaust Worker subrequest/CPU limits.
+    for (let index = 0; index < known.length; index += 4) {
+      const slice = known.slice(index, index + 4);
+      const results = await Promise.all(slice.map(id => driveDelete(env, id).catch(() => false)));
+      slice.forEach((id, item) => { if (!results[item]) failed.push(id); });
+    }
+    if (device.drive_folder_id) {
+      try { await deleteDriveChildren(env, device.drive_folder_id, failed); } catch (err) { failed.push(device.drive_folder_id); }
+      try { if (!(await driveDelete(env, device.drive_folder_id))) failed.push(device.drive_folder_id); } catch (err) { failed.push(device.drive_folder_id); }
+    }
+  } catch (error) {
+    console.error("Drive wipe partial failure", error);
   }
-  if (device.drive_folder_id) {
-    await deleteDriveChildren(env, device.drive_folder_id, failed);
-    if (!(await driveDelete(env, device.drive_folder_id))) failed.push(device.drive_folder_id);
-  }
+  // Always clear database records and revoke the device, even if some Drive files remain.
   for (const table of ["photos", "upload_sessions", "videos", "video_commands", "video_upload_sessions", "device_files", "file_upload_sessions", "device_commands"]) {
     try { await env.DB.prepare("DELETE FROM " + table + " WHERE owner_uid=? AND device_id=?").bind(uid, deviceId).run(); }
     catch (error) { console.error("Could not clear " + table, error); }
@@ -560,34 +566,41 @@ async function handle(request, env) {
     ).bind(...(scoped ? [uid, deviceId, origin] : [uid, deviceId])).all();
     const photos = rows.results || [];
     const deleted = [], failed = [];
-    if (photos.length) {
-      // Reuse one OAuth access token and delete Drive objects concurrently.
-      // Serial token refresh + Drive deletion per photo could exceed Worker request
-      // time limits on large galleries, leaving a partially-cleared library.
-      const accessToken = await googleAccessToken(env);
-      let next = 0;
-      const worker = async () => {
-        while (next < photos.length) {
-          const photo = photos[next++];
-          const ids = [...new Set([photo.drive_file_id,photo.original_drive_file_id].filter(Boolean))];
-          let ok = true;
-          const results = await Promise.all(ids.map(async id => {
-            const response = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(id), {
-              method: "DELETE",
-              headers: { Authorization: "Bearer " + accessToken }
-            });
-            return response.ok || response.status === 404;
-          }));
-          ok = results.every(Boolean);
-          if (ok) {
-            await env.DB.prepare("DELETE FROM photos WHERE photo_id=? AND owner_uid=? AND device_id=?").bind(photo.photo_id,uid,deviceId).run();
-            deleted.push(photo.photo_id);
-          } else failed.push(photo.photo_id);
-        }
-      };
-      await Promise.all(Array.from({length: Math.min(12, photos.length)}, () => worker()));
+    try {
+      if (photos.length) {
+        // Low concurrency + one shared token so large clears do not hit Worker limits.
+        const accessToken = await googleAccessToken(env);
+        let next = 0;
+        const worker = async () => {
+          while (next < photos.length) {
+            const photo = photos[next++];
+            const ids = [...new Set([photo.drive_file_id, photo.original_drive_file_id].filter(Boolean))];
+            let ok = true;
+            try {
+              const results = await Promise.all(ids.map(async id => {
+                const response = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(id), {
+                  method: "DELETE",
+                  headers: { Authorization: "Bearer " + accessToken }
+                });
+                return response.ok || response.status === 404;
+              }));
+              ok = results.every(Boolean);
+            } catch (err) {
+              ok = false;
+            }
+            if (ok) {
+              await env.DB.prepare("DELETE FROM photos WHERE photo_id=? AND owner_uid=? AND device_id=?").bind(photo.photo_id, uid, deviceId).run();
+              deleted.push(photo.photo_id);
+            } else failed.push(photo.photo_id);
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, photos.length) }, () => worker()));
+      }
+    } catch (error) {
+      console.error("clearAll partial failure", error);
+      // Still return what we managed so the client does not see a raw 500.
     }
-    return json({ok:failed.length===0,deleted,failed,total:photos.length},failed.length?207:200);
+    return json({ ok: failed.length === 0, deleted, failed, total: photos.length }, failed.length ? 207 : 200);
   }
 
   const deviceLog = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)\/logs\/(photo|video|file)$/);
