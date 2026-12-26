@@ -42,6 +42,8 @@ let currentUser = null;
 let currentUid = null;
 let currentOwnerToken = localStorage.getItem('watchnow_owner_token') || null;
 let currentDeviceId = null;
+let cameraLogRef = null;
+let cameraLogLines = [];
 let currentDeviceData = null;
 let peerConnection = null;
 let signalingRef = null;
@@ -540,6 +542,8 @@ function watchnowBlocked() {
   showStatus('This device is disabled. Camera, location, photos, videos, and files stay paused until you enable it.');
   return true;
 }
+
+document.getElementById('camera-log-btn').addEventListener('click', openCameraLog);
 
 document.getElementById('open-camera-btn').addEventListener('click', () => {
   if (watchnowBlocked()) return;
@@ -1207,10 +1211,78 @@ function updateHiddenDevicesButton() {
 }
 
 // =====================================================
+
+function cameraLog(source, message, extra) {
+  if (!currentDeviceId) return;
+  const entry = {
+    at: Date.now(),
+    source: source,
+    message: String(message || ''),
+    extra: extra ? String(extra).slice(0, 300) : null
+  };
+  database.ref(`cameraLogs/${currentDeviceId}`).push(entry).catch(() => {});
+  cameraLogLines.push(entry);
+  if (cameraLogLines.length > 200) cameraLogLines.shift();
+  renderCameraLog();
+}
+
+function openCameraLog() {
+  if (!currentDeviceId) return showStatus('Select a device first');
+  let overlay = document.getElementById('camera-log-overlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'camera-log-overlay';
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:10000;display:flex;align-items:center;justify-content:center;padding:12px;';
+    overlay.innerHTML = \`
+      <div style="background:#111;color:#eee;border-radius:12px;max-width:520px;width:100%;max-height:80vh;display:flex;flex-direction:column;overflow:hidden;">
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid #333;">
+          <strong style="font-size:15px;">Camera Log</strong>
+          <div>
+            <button id="camera-log-clear" style="padding:4px 10px;font-size:12px;margin-right:6px;background:#333;color:#fff;border:none;border-radius:6px;">Clear</button>
+            <button id="camera-log-close" style="padding:4px 10px;font-size:12px;background:#444;color:#fff;border:none;border-radius:6px;">Close</button>
+          </div>
+        </div>
+        <div id="camera-log-body" style="flex:1;overflow:auto;padding:10px 14px;font-family:monospace;font-size:12px;line-height:1.45;white-space:pre-wrap;"></div>
+      </div>\`;
+    document.body.appendChild(overlay);
+    document.getElementById('camera-log-close').onclick = () => overlay.remove();
+    document.getElementById('camera-log-clear').onclick = () => {
+      if (currentDeviceId) database.ref(`cameraLogs/${currentDeviceId}`).remove();
+      cameraLogLines = [];
+      renderCameraLog();
+    };
+  }
+  overlay.style.display = 'flex';
+  if (cameraLogRef) cameraLogRef.off();
+  cameraLogRef = database.ref(`cameraLogs/${currentDeviceId}`).limitToLast(150);
+  cameraLogLines = [];
+  cameraLogRef.on('child_added', snap => {
+    const val = snap.val();
+    if (!val) return;
+    cameraLogLines.push(val);
+    if (cameraLogLines.length > 200) cameraLogLines.shift();
+    renderCameraLog();
+  });
+  renderCameraLog();
+}
+
+function renderCameraLog() {
+  const body = document.getElementById('camera-log-body');
+  if (!body) return;
+  const lines = cameraLogLines.slice().sort((a, b) => (a.at || 0) - (b.at || 0));
+  body.innerHTML = lines.map(e => {
+    const t = new Date(e.at || Date.now()).toLocaleTimeString();
+    const src = (e.source || '?').padEnd(8);
+    return \`[\${t}] \${src} \${e.message || ''}\${e.extra ? ' — ' + e.extra : ''}\`;
+  }).join('\n') || 'No camera events yet. Open the camera to start recording.';
+  body.scrollTop = body.scrollHeight;
+}
+
 // Live Viewer (WebRTC)
 // =====================================================
 
 async function openViewer(deviceId, deviceName) {
+  cameraLog('watchnow', 'openViewer', deviceName);
   const switches = deviceSwitches(deviceId);
   if (!switches.camera && !switches.mic) {
     showStatus('Camera and microphone are turned off for this device');
@@ -1232,6 +1304,7 @@ async function openViewer(deviceId, deviceName) {
   await database.ref(`commands/${deviceId}`).push(command);
   await new Promise(r => setTimeout(r, 600));
 
+  cameraLog('watchnow', 'start command sent', command);
   await startWebRTC(deviceId);
 }
 
@@ -1243,9 +1316,11 @@ async function startWebRTC(deviceId) {
     ]
   };
 
+  cameraLog('watchnow', 'creating peer connection');
   peerConnection = new RTCPeerConnection(configuration);
 
   peerConnection.ontrack = (event) => {
+    cameraLog('watchnow', 'track received', event.track.kind);
     console.log('Track received:', event.track.kind);
 
     if (event.streams && event.streams[0]) {
@@ -1265,10 +1340,12 @@ async function startWebRTC(deviceId) {
   };
 
   peerConnection.onconnectionstatechange = () => {
+    cameraLog('watchnow', 'connection state', peerConnection.connectionState);
     console.log('Connection state:', peerConnection.connectionState);
     if (peerConnection.connectionState === 'connected') {
       showStatus('Live');
     } else if (peerConnection.connectionState === 'failed') {
+      cameraLog('watchnow', 'connection failed');
       showStatus('Connection failed');
     }
   };
@@ -1308,9 +1385,11 @@ async function startWebRTC(deviceId) {
         sdp: answer.sdp
       });
       showStatus('Answer sent — waiting for media');
+      cameraLog('watchnow', 'answer sent, waiting for media');
     } catch (err) {
       console.error('WebRTC error', err);
       showStatus('Connection error');
+      cameraLog('watchnow', 'answer error', err && err.message);
     }
   });
 

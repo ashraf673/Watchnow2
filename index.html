@@ -58,7 +58,10 @@
       <header class="app-header">
         <button id="details-back-btn" class="btn-icon">←</button>
         <h2 id="details-title">Device</h2>
-        <button id="device-controls-settings-btn" class="btn-icon" type="button" title="Device settings" aria-label="Device settings">⚙️</button>
+        <div style="display:flex;align-items:center;gap:4px;">
+          <button id="camera-log-btn" class="btn btn-secondary" type="button" title="Camera Log" style="padding:4px 8px;font-size:12px;min-height:0;">Camera Log</button>
+          <button id="device-controls-settings-btn" class="btn-icon" type="button" title="Device settings" aria-label="Device settings">⚙️</button>
+        </div>
       </header>
       <div class="content">
         <div id="device-status-info" class="card" style="margin-bottom:20px;"></div>
