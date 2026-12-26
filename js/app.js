@@ -1963,8 +1963,8 @@ let lastPhoneNote = '';
 let fileListRef = null;
 
 function openFileManager() {
-  if (!currentDeviceId || !deviceIsOnline(currentDeviceData || {})) {
-    showStatus('File manager works only while this phone is online');
+  if (!currentDeviceId) {
+    showStatus('Select a device first');
     return;
   }
   selectedFilePath = '';
