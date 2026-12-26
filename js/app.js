@@ -1967,6 +1967,36 @@ function openFileManager() {
     showStatus('Select a device first');
     return;
   }
+  if (!deviceIsOnline(currentDeviceData || {})) {
+    showOfflineFileManagerConfirm();
+    return;
+  }
+  openFileManagerNow();
+}
+
+function showOfflineFileManagerConfirm() {
+  const existing = document.getElementById('offline-file-confirm');
+  if (existing) existing.remove();
+  const overlay = document.createElement('div');
+  overlay.id = 'offline-file-confirm';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px;';
+  overlay.innerHTML = \`
+    <div style="background:#1e1e1e;color:#fff;border-radius:12px;padding:20px;max-width:320px;width:100%;box-shadow:0 8px 24px rgba(0,0,0,.4);">
+      <p style="margin:0 0 16px;font-size:15px;line-height:1.4;">This device is offline. Do you want to open the File Manager anyway?</p>
+      <div style="display:flex;gap:10px;justify-content:flex-end;">
+        <button id="offline-file-cancel" style="padding:8px 14px;border:none;border-radius:8px;background:#333;color:#fff;cursor:pointer;">Cancel</button>
+        <button id="offline-file-force" style="padding:8px 14px;border:none;border-radius:8px;background:#2563eb;color:#fff;cursor:pointer;">Force Open</button>
+      </div>
+    </div>\`;
+  document.body.appendChild(overlay);
+  document.getElementById('offline-file-cancel').onclick = () => overlay.remove();
+  document.getElementById('offline-file-force').onclick = () => {
+    overlay.remove();
+    openFileManagerNow();
+  };
+}
+
+function openFileManagerNow() {
   selectedFilePath = '';
   fileSelectMode = false;
   selectedFilePaths.clear();
