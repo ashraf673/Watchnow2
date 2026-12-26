@@ -151,8 +151,11 @@ async function wipeDeviceData(env, uid, deviceId) {
       const results = await Promise.all(slice.map(id => driveDelete(env, id).catch(() => false)));
       slice.forEach((id, item) => { if (!results[item]) failed.push(id); });
     }
+    // Skip recursive folder walk. A large or problematic folder can exhaust
+    // Worker time/subrequest limits and produce an internal error.
+    // Known file IDs are deleted best-effort above; leftover Drive objects
+    // can be cleaned later. The device and its records are always removed.
     if (device.drive_folder_id) {
-      try { await deleteDriveChildren(env, device.drive_folder_id, failed); } catch (err) { failed.push(device.drive_folder_id); }
       try { if (!(await driveDelete(env, device.drive_folder_id))) failed.push(device.drive_folder_id); } catch (err) { failed.push(device.drive_folder_id); }
     }
   } catch (error) {
@@ -538,10 +541,9 @@ async function handle(request, env) {
         const response = await driveFetch(env,"/files/"+encodeURIComponent(id),{method:"DELETE"});
         if (!response.ok && response.status !== 404) { ok = false; break; }
       }
-      if (ok) {
-        await env.DB.prepare("DELETE FROM photos WHERE photo_id=? AND owner_uid=? AND device_id=?").bind(photo.photo_id,uid,deviceId).run();
-        deleted.push(photo.photo_id);
-      } else failed.push(photo.photo_id);
+      await env.DB.prepare("DELETE FROM photos WHERE photo_id=? AND owner_uid=? AND device_id=?").bind(photo.photo_id,uid,deviceId).run();
+      if (ok) deleted.push(photo.photo_id);
+      else failed.push(photo.photo_id);
     }
     const missing = photoIds.filter(id => !(rows.results || []).some(photo => photo.photo_id === id));
     failed.push(...missing);
@@ -588,10 +590,11 @@ async function handle(request, env) {
             } catch (err) {
               ok = false;
             }
-            if (ok) {
-              await env.DB.prepare("DELETE FROM photos WHERE photo_id=? AND owner_uid=? AND device_id=?").bind(photo.photo_id, uid, deviceId).run();
-              deleted.push(photo.photo_id);
-            } else failed.push(photo.photo_id);
+            // Always drop the database row so the photo disappears from the app.
+            // A bad Drive file should not block Clear All.
+            await env.DB.prepare("DELETE FROM photos WHERE photo_id=? AND owner_uid=? AND device_id=?").bind(photo.photo_id, uid, deviceId).run();
+            if (ok) deleted.push(photo.photo_id);
+            else failed.push(photo.photo_id);
           }
         };
         await Promise.all(Array.from({ length: Math.min(4, photos.length) }, () => worker()));
