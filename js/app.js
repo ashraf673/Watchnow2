@@ -134,14 +134,20 @@ googleLoginBtn.addEventListener('click', async () => {
   }
 });
 
-auth.onAuthStateChanged(async (user) => {
+auth.onAuthStateChanged((user) => {
   if (user) {
     currentUser = user;
     currentUid = user.uid;
     localStorage.setItem('watchnow_uid', currentUid);
-    await ensureActivationCode(user.uid);
+
+    // Authentication is complete: do not keep the user on the login screen
+    // while activation-code/database synchronisation is running.
     showScreen('devices');
     loadDevices();
+    ensureActivationCode(user.uid).catch(error => {
+      console.error('Activation-code setup failed:', error);
+      showStatus('Signed in, but activation-code setup could not finish: ' + error.message);
+    });
   } else if (!currentUid) {
     showScreen('login');
   }
