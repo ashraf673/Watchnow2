@@ -1312,7 +1312,10 @@ async function startWebRTC(deviceId) {
   const configuration = {
     iceServers: [
       { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' }
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+      { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+      { urls: 'turns:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' }
     ]
   };
 
@@ -1352,6 +1355,7 @@ async function startWebRTC(deviceId) {
 
   peerConnection.onicecandidate = (event) => {
     if (event.candidate) {
+      cameraLog('watchnow', 'ice candidate', (event.candidate.type || '') + ' ' + (event.candidate.protocol || ''));
       database.ref(`signaling/${deviceId}/viewerCandidates`).push({
         sdpMid: event.candidate.sdpMid,
         sdpMLineIndex: event.candidate.sdpMLineIndex,
