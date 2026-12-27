@@ -1233,7 +1233,7 @@ function openCameraLog() {
     overlay = document.createElement('div');
     overlay.id = 'camera-log-overlay';
     overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:10000;display:flex;align-items:center;justify-content:center;padding:12px;';
-    overlay.innerHTML = \`
+    overlay.innerHTML = `
       <div style="background:#111;color:#eee;border-radius:12px;max-width:520px;width:100%;max-height:80vh;display:flex;flex-direction:column;overflow:hidden;">
         <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid #333;">
           <strong style="font-size:15px;">Camera Log</strong>
@@ -1243,7 +1243,7 @@ function openCameraLog() {
           </div>
         </div>
         <div id="camera-log-body" style="flex:1;overflow:auto;padding:10px 14px;font-family:monospace;font-size:12px;line-height:1.45;white-space:pre-wrap;"></div>
-      </div>\`;
+      </div>`;
     document.body.appendChild(overlay);
     document.getElementById('camera-log-close').onclick = () => overlay.remove();
     document.getElementById('camera-log-clear').onclick = () => {
@@ -1273,7 +1273,7 @@ function renderCameraLog() {
   body.innerHTML = lines.map(e => {
     const t = new Date(e.at || Date.now()).toLocaleTimeString();
     const src = (e.source || '?').padEnd(8);
-    return \`[\${t}] \${src} \${e.message || ''}\${e.extra ? ' — ' + e.extra : ''}\`;
+    return `[${t}] ${src} ${e.message || ''}${e.extra ? ' — ' + e.extra : ''}`;
   }).join('\n') || 'No camera events yet. Open the camera to start recording.';
   body.scrollTop = body.scrollHeight;
 }
