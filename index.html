@@ -154,6 +154,7 @@
           <button id="files-select-all-btn" class="files-action-btn hidden" type="button">Select all</button>
           <button id="files-cancel-btn" class="files-action-btn hidden" type="button">Cancel</button>
           <button id="files-upload-btn" class="files-action-btn hidden" type="button">Upload</button>
+          <button id="files-filter-btn" class="files-action-btn" type="button">Filter</button>
           <button id="files-log-btn" class="files-action-btn" type="button">Log</button>
         </div>
       </header>
@@ -161,6 +162,26 @@
         <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:12px;">
           <p id="files-note" style="color:#94a3b8;font-size:12px;margin:0;">Live files from the phone.</p>
           <button id="files-backup-btn" class="files-action-btn" type="button">Backup this folder</button>
+        </div>
+        <div id="files-filter-panel" class="files-filter-panel hidden">
+          <div class="files-filter-row">
+            <button class="files-filter-chip" type="button" data-file-filter="audio">Audio</button>
+            <button class="files-filter-chip" type="button" data-file-filter="video">Video</button>
+            <button class="files-filter-chip" type="button" data-file-filter="image">Images</button>
+            <button class="files-filter-chip" type="button" data-file-filter="document">Documents</button>
+          </div>
+          <button id="files-filter-custom-btn" class="files-filter-chip" type="button">Custom</button>
+          <input id="files-filter-query" class="files-filter-input hidden" type="text" placeholder="Type part of the name, like vid or mp4" autocomplete="off" />
+          <button id="files-filter-size-btn" class="files-filter-chip" type="button">Custom size</button>
+          <div id="files-filter-size-box" class="files-filter-size hidden">
+            <button class="files-filter-chip" type="button" data-size-unit="kb">KB</button>
+            <button class="files-filter-chip is-on" type="button" data-size-unit="mb">MB</button>
+            <input id="files-filter-size" class="files-filter-input" type="number" min="0" step="any" inputmode="decimal" placeholder="5 or less" />
+          </div>
+          <div class="files-filter-foot">
+            <span id="files-filter-count"></span>
+            <button id="files-filter-clear" class="files-filter-chip" type="button">Clear</button>
+          </div>
         </div>
         <div id="files-list"></div>
       </div>

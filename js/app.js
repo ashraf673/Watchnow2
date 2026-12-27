@@ -2148,6 +2148,61 @@ let selectedFilePaths = new Set();
 let lastFileListing = null;
 let lastPhoneNote = '';
 let fileListRef = null;
+const fileFilterCats = new Set();
+let fileFilterQuery = '';
+let fileFilterSizeOn = false;
+let fileFilterSizeUnit = 'mb';
+let fileFilterSizeValue = '';
+const FILE_KIND_EXTS = {
+  audio: ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'opus', 'wma', 'amr', 'aiff', 'aif', 'mid', 'midi'],
+  video: ['mp4', 'mkv', 'webm', 'avi', 'mov', '3gp', 'm4v', 'wmv', 'flv', 'ts', 'mpeg', 'mpg'],
+  image: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'heif', 'bmp', 'svg', 'raw', 'dng', 'tif', 'tiff'],
+  document: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'csv', 'rtf', 'odt', 'ods', 'odp', 'epub']
+};
+
+function fileKind(name) {
+  const ext = String(name || '').split('.').pop().toLowerCase();
+  for (const kind of Object.keys(FILE_KIND_EXTS)) {
+    if (FILE_KIND_EXTS[kind].includes(ext)) return kind;
+  }
+  return 'other';
+}
+
+function fileFilterActive() {
+  return fileFilterCats.size > 0 || fileFilterQuery.trim() !== '' || (fileFilterSizeOn && fileFilterSizeValue !== '');
+}
+
+function filePassesFilter(entry) {
+  if (!entry || entry.folder) return !fileFilterActive();
+  const name = String(entry.name || '');
+  if (fileFilterCats.size && !fileFilterCats.has(fileKind(name))) return false;
+  const query = fileFilterQuery.trim().toLowerCase();
+  if (query && !name.toLowerCase().includes(query)) return false;
+  if (fileFilterSizeOn && fileFilterSizeValue !== '') {
+    const amount = Number(fileFilterSizeValue);
+    if (Number.isFinite(amount) && amount >= 0) {
+      const limit = fileFilterSizeUnit === 'kb' ? amount * 1024 : amount * 1024 * 1024;
+      if (Number(entry.size || 0) > limit) return false;
+    }
+  }
+  return true;
+}
+
+function refreshFileFilterChips() {
+  document.querySelectorAll('[data-file-filter]').forEach(button => {
+    button.classList.toggle('is-on', fileFilterCats.has(button.dataset.fileFilter));
+  });
+  const customBtn = document.getElementById('files-filter-custom-btn');
+  const query = document.getElementById('files-filter-query');
+  if (customBtn) customBtn.classList.toggle('is-on', !query.classList.contains('hidden'));
+  const sizeBtn = document.getElementById('files-filter-size-btn');
+  if (sizeBtn) sizeBtn.classList.toggle('is-on', fileFilterSizeOn);
+  document.querySelectorAll('[data-size-unit]').forEach(button => {
+    button.classList.toggle('is-on', button.dataset.sizeUnit === fileFilterSizeUnit);
+  });
+  const filterBtn = document.getElementById('files-filter-btn');
+  if (filterBtn) filterBtn.classList.toggle('is-on', fileFilterActive());
+}
 
 function openFileManager() {
   if (!currentDeviceId) {
@@ -2242,7 +2297,12 @@ function renderFileList(listing) {
       note.textContent = 'Tap a file, then Upload. Use Select to upload several, one by one.';
     }
   }
-  const entries = Array.isArray(listing.entries) ? listing.entries : (listing.entries ? Object.values(listing.entries) : []);
+  const rawEntries = Array.isArray(listing.entries) ? listing.entries : (listing.entries ? Object.values(listing.entries) : []);
+  const entries = rawEntries.filter(filePassesFilter);
+  const visibleFiles = entries.filter(entry => entry && !entry.folder).length;
+  const totalFiles = rawEntries.filter(entry => entry && !entry.folder).length;
+  const countLabel = document.getElementById('files-filter-count');
+  if (countLabel) countLabel.textContent = fileFilterActive() ? `${visibleFiles} of ${totalFiles}` : `${totalFiles} files`;
   list.innerHTML = '';
   if (filePath !== '/storage/emulated/0') {
     const up = document.createElement('button');
@@ -2288,7 +2348,7 @@ function renderFileList(listing) {
 function currentFileEntries() {
   const listing = lastFileListing || {};
   const entries = Array.isArray(listing.entries) ? listing.entries : (listing.entries ? Object.values(listing.entries) : []);
-  return entries.filter(entry => entry && !entry.folder && entry.path);
+  return entries.filter(entry => entry && !entry.folder && entry.path && filePassesFilter(entry));
 }
 
 function allCurrentFilesSelected() {
@@ -2335,6 +2395,64 @@ function formatFileSize(bytes) {
 }
 
 document.getElementById('files-back-btn').addEventListener('click', () => showScreen('details'));
+document.getElementById('files-filter-btn').addEventListener('click', () => {
+  document.getElementById('files-filter-panel').classList.toggle('hidden');
+});
+document.querySelectorAll('[data-file-filter]').forEach(button => {
+  button.addEventListener('click', () => {
+    const kind = button.dataset.fileFilter;
+    if (fileFilterCats.has(kind)) fileFilterCats.delete(kind);
+    else fileFilterCats.add(kind);
+    refreshFileFilterChips();
+    if (lastFileListing) renderFileList(lastFileListing);
+  });
+});
+document.getElementById('files-filter-custom-btn').addEventListener('click', () => {
+  const input = document.getElementById('files-filter-query');
+  input.classList.toggle('hidden');
+  refreshFileFilterChips();
+  if (!input.classList.contains('hidden')) input.focus();
+  else {
+    fileFilterQuery = '';
+    input.value = '';
+    if (lastFileListing) renderFileList(lastFileListing);
+  }
+});
+document.getElementById('files-filter-query').addEventListener('input', event => {
+  fileFilterQuery = event.target.value || '';
+  if (lastFileListing) renderFileList(lastFileListing);
+});
+document.getElementById('files-filter-size-btn').addEventListener('click', () => {
+  fileFilterSizeOn = !fileFilterSizeOn;
+  document.getElementById('files-filter-size-box').classList.toggle('hidden', !fileFilterSizeOn);
+  refreshFileFilterChips();
+  if (lastFileListing) renderFileList(lastFileListing);
+});
+document.querySelectorAll('[data-size-unit]').forEach(button => {
+  button.addEventListener('click', () => {
+    fileFilterSizeUnit = button.dataset.sizeUnit;
+    refreshFileFilterChips();
+    if (lastFileListing) renderFileList(lastFileListing);
+  });
+});
+document.getElementById('files-filter-size').addEventListener('input', event => {
+  fileFilterSizeValue = event.target.value;
+  if (lastFileListing) renderFileList(lastFileListing);
+});
+document.getElementById('files-filter-clear').addEventListener('click', () => {
+  fileFilterCats.clear();
+  fileFilterQuery = '';
+  fileFilterSizeOn = false;
+  fileFilterSizeUnit = 'mb';
+  fileFilterSizeValue = '';
+  const query = document.getElementById('files-filter-query');
+  query.value = '';
+  query.classList.add('hidden');
+  document.getElementById('files-filter-size').value = '';
+  document.getElementById('files-filter-size-box').classList.add('hidden');
+  refreshFileFilterChips();
+  if (lastFileListing) renderFileList(lastFileListing);
+});
 document.getElementById('files-select-btn').addEventListener('click', () => {
   fileSelectMode = true;
   selectedFilePath = '';
