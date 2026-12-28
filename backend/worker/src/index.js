@@ -161,17 +161,56 @@ async function wipeDeviceData(env, uid, deviceId) {
   await env.DB.prepare("UPDATE devices SET revoked_at=?, paused_at=NULL, drive_folder_id=NULL WHERE device_id=? AND owner_uid=?").bind(Date.now(), deviceId, uid).run();
   return { ok: failed.length === 0, failed };
 }
+let googleToken = "";
+let googleTokenUntil = 0;
+let googleTokenWait = null;
 async function googleAccessToken(env) {
-  const params = new URLSearchParams({
-    client_id: env.GOOGLE_CLIENT_ID,
-    client_secret: env.GOOGLE_CLIENT_SECRET,
-    refresh_token: env.GOOGLE_REFRESH_TOKEN,
-    grant_type: "refresh_token"
+  if (googleToken && Date.now() < googleTokenUntil) return googleToken;
+  if (!googleTokenWait) {
+    googleTokenWait = (async () => {
+      const params = new URLSearchParams({
+        client_id: env.GOOGLE_CLIENT_ID,
+        client_secret: env.GOOGLE_CLIENT_SECRET,
+        refresh_token: env.GOOGLE_REFRESH_TOKEN,
+        grant_type: "refresh_token"
+      });
+      const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: params });
+      const data = await response.json();
+      if (!response.ok || !data.access_token) {
+        googleToken = "";
+        googleTokenUntil = 0;
+        throw new Error("Google Drive authorization failed: " + (data.error || response.status));
+      }
+      const seconds = Number(data.expires_in || 3600);
+      googleToken = data.access_token;
+      googleTokenUntil = Date.now() + Math.max(30, seconds - 120) * 1000;
+      return googleToken;
+    })();
+    googleTokenWait.finally(() => { googleTokenWait = null; });
+  }
+  return googleTokenWait;
+}
+async function cachedDriveFile(env, ctx, cacheId, fileId, contentType) {
+  const cache = caches.default;
+  const key = new Request("https://partypark-media-cache.internal/" + cacheId);
+  const hit = await cache.match(key);
+  if (hit) {
+    const headers = new Headers(hit.headers);
+    headers.set("cache-control", "private, max-age=86400");
+    return new Response(hit.body, { status: hit.status, headers });
+  }
+  const response = await driveFetch(env, "/files/" + encodeURIComponent(fileId) + "?alt=media");
+  if (!response.ok || !response.body) return null;
+  const type = contentType || response.headers.get("content-type") || "application/octet-stream";
+  const [forClient, forCache] = response.body.tee();
+  const store = cache.put(key, new Response(forCache, {
+    headers: { "content-type": type, "cache-control": "public, max-age=86400" }
+  }));
+  if (ctx) ctx.waitUntil(store);
+  else await store;
+  return new Response(forClient, {
+    headers: { "content-type": type, "cache-control": "private, max-age=86400" }
   });
-  const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: params });
-  const data = await response.json();
-  if (!response.ok || !data.access_token) throw new Error("Google Drive authorization failed: " + (data.error || response.status));
-  return data.access_token;
 }
 async function driveFetch(env, path, options = {}) {
   const accessToken = await googleAccessToken(env);
@@ -227,7 +266,7 @@ async function ensureDeviceFolder(env, device) {
   await env.DB.prepare("UPDATE devices SET drive_folder_id=? WHERE device_id=?").bind(folderId, device.device_id).run();
   return folderId;
 }
-async function handle(request, env) {
+async function handle(request, env, ctx) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
   if (request.method === "OPTIONS") return new Response(null, { status: 204 });
@@ -639,13 +678,20 @@ async function handle(request, env) {
     const sql = variant === "thumbnail" ? "SELECT drive_file_id AS content_file_id,file_name,mime_type FROM photos WHERE photo_id=? AND owner_uid=? AND status='ready'" : "SELECT COALESCE(original_drive_file_id,drive_file_id) AS content_file_id,CASE WHEN original_drive_file_id IS NOT NULL THEN COALESCE(original_file_name,file_name) ELSE file_name END AS file_name,CASE WHEN original_drive_file_id IS NOT NULL THEN COALESCE(original_mime_type,mime_type) ELSE mime_type END AS mime_type FROM photos WHERE photo_id=? AND owner_uid=? AND status='ready'";
     const photo = await env.DB.prepare(sql).bind(contentMatch[1],uid).first();
     if (!photo) return fail("Photo not found",404);
+    if (variant === "thumbnail") {
+      const media = await cachedDriveFile(env, ctx, "photo-thumb/" + contentMatch[1], photo.content_file_id, photo.mime_type || "image/jpeg");
+      if (!media) return fail("Google Drive download failed",502);
+      const headers = new Headers(media.headers);
+      headers.set("content-disposition", `inline; filename*=UTF-8''${encodeURIComponent(photo.file_name)}`);
+      return new Response(media.body, { status: media.status, headers });
+    }
     const response = await driveFetch(env,"/files/"+encodeURIComponent(photo.content_file_id)+"?alt=media");
     if (!response.ok) return fail("Google Drive download failed",502);
     const headers = new Headers({ "content-type": photo.mime_type, "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(photo.file_name)}`, "cache-control":"private, no-store" });
     return new Response(response.body,{headers});
   }
 
-  const videoResponse = await handleVideo(request, env, path);
+  const videoResponse = await handleVideo(request, env, path, ctx);
   if (videoResponse) return videoResponse;
 
   return fail("Not found",404);
@@ -719,7 +765,7 @@ async function ensureVideoFolder(env, device) {
   return created.id;
 }
 
-async function handleVideo(request, env, path) {
+async function handleVideo(request, env, path, ctx) {
   const isVideoPath = path.startsWith("/v1/videos") || /^\/v1\/devices\/[^/]+\/videos$/.test(path) || /^\/v1\/devices\/[^/]+\/video-commands$/.test(path);
   if (!isVideoPath) return null;
   await ensureVideoSchema(env);
@@ -973,16 +1019,16 @@ async function handleVideo(request, env, path) {
     if (!video) return fail("Video not found", 404);
     const fileId = which === "full" ? video.drive_file_id : video.preview_drive_file_id;
     if (!fileId) return fail(which === "full" ? "Video is not uploaded" : "Preview is not ready", 404);
+    if (which === "preview") {
+      const media = await cachedDriveFile(env, ctx, "video-preview/" + content[1], fileId, "");
+      if (!media) return fail("Google Drive download failed", 502);
+      return media;
+    }
     const driveHeaders = {};
     const range = request.headers.get("Range");
     if (which === "full" && range) driveHeaders.Range = range;
     const response = await driveFetch(env, "/files/" + encodeURIComponent(fileId) + "?alt=media", { headers: driveHeaders });
     if (!response.ok && response.status !== 206) return fail("Google Drive download failed", 502);
-    if (which === "preview") {
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      const gif = bytes.length > 5 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46;
-      return new Response(bytes, { headers: { "content-type": gif ? "image/gif" : "image/jpeg", "cache-control": "private, no-store" } });
-    }
     const headers = new Headers({
       "content-type": video.mime_type || "video/mp4",
       "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(video.file_name)}`,
@@ -1319,9 +1365,9 @@ async function cleanupVideoSessions(env) {
   }
 }
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     let response;
-    try { response = await handle(request, env); }
+    try { response = await handle(request, env, ctx); }
     catch (error) { console.error("Partypark backend error", error); response = fail("Internal backend error",500); }
     return cors(request,response,env);
   },

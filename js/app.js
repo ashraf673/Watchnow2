@@ -817,7 +817,7 @@ async function showCloudPhotoAt(index) {
   image.alt = photo.fileName || 'Cloud backup';
   image.classList.add('photo-loading');
   const response = await fetch(`${PARTY_PARK_API}/v1/photos/${encodeURIComponent(photo.photoId)}/content?variant=thumbnail`, {
-    headers: { Authorization: `Bearer ${cloudPhotoViewerToken}` }, cache: 'no-store'
+    headers: { Authorization: `Bearer ${cloudPhotoViewerToken}` }
   });
   if (!response.ok) throw new Error(`Photo request failed (${response.status})`);
   const blob = await response.blob();
@@ -1008,38 +1008,73 @@ async function loadCloudBackups() {
       }
       cloudBackupGrid.appendChild(card);
       cloudPhotoCards.push({ photo, card, selectionMark });
-      return missing ? null : { photo, img, label };
+      return missing ? null : { photo, img, label, card };
     }).filter(Boolean);
     updateCloudSelectionControls();
 
-    let nextIndex = 0;
-    const loadWorker = async () => {
-      while (nextIndex < cards.length) {
-        const index = nextIndex++;
-        const { photo, img, label } = cards[index];
-        try {
-          const thumbResponse = await fetch(`${PARTY_PARK_API}/v1/photos/${encodeURIComponent(photo.photoId)}/content?variant=thumbnail`, {
-            headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
-          });
-          if (!thumbResponse.ok) throw new Error(`HTTP ${thumbResponse.status}`);
-          const blob = await thumbResponse.blob();
-          if (!blob.size) throw new Error('Empty thumbnail');
-          const url = URL.createObjectURL(blob);
-          cloudPhotoObjectUrls.push(url);
-          img.src = url;
-          label.remove();
-        } catch (error) {
-          label.textContent = 'Thumbnail unavailable';
-          console.warn('Thumbnail load failed for', photo.photoId, error);
-        }
+    cards.forEach((item, index) => {
+      const run = () => loadPhotoThumbnail(item, token);
+      if (index < 8) enqueueMediaLoad(run);
+      else {
+        item.card._loadMedia = run;
+        mediaSeen.observe(item.card);
       }
-    };
-    await Promise.all(Array.from({ length: Math.min(4, cards.length) }, loadWorker));
+    });
   } catch (error) {
     console.error('Cloud backup load failed:', error);
     cloudBackupStatus.textContent = error.message || 'Could not load Cloud Backups.';
   } finally {
     loadCloudBackupsBtn.disabled = false;
+  }
+}
+
+const mediaLoadQueue = [];
+let mediaLoadActive = 0;
+function enqueueMediaLoad(run) {
+  mediaLoadQueue.push(run);
+  drainMediaLoad();
+}
+function drainMediaLoad() {
+  while (mediaLoadActive < 6 && mediaLoadQueue.length) {
+    const run = mediaLoadQueue.shift();
+    mediaLoadActive += 1;
+    Promise.resolve().then(run).finally(() => {
+      mediaLoadActive -= 1;
+      drainMediaLoad();
+    });
+  }
+}
+const mediaSeen = new IntersectionObserver(entries => {
+  entries.forEach(entry => {
+    if (!entry.isIntersecting) return;
+    mediaSeen.unobserve(entry.target);
+    const run = entry.target._loadMedia;
+    entry.target._loadMedia = null;
+    if (run) enqueueMediaLoad(run);
+  });
+}, { rootMargin: '600px' });
+
+async function loadPhotoThumbnail(item, token) {
+  const { photo, img, label } = item;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  try {
+    const thumbResponse = await fetch(`${PARTY_PARK_API}/v1/photos/${encodeURIComponent(photo.photoId)}/content?variant=thumbnail`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal
+    });
+    if (!thumbResponse.ok) throw new Error(`HTTP ${thumbResponse.status}`);
+    const blob = await thumbResponse.blob();
+    if (!blob.size) throw new Error('Empty thumbnail');
+    const url = URL.createObjectURL(blob);
+    cloudPhotoObjectUrls.push(url);
+    img.src = url;
+    label.remove();
+  } catch (error) {
+    label.textContent = 'Thumbnail unavailable';
+    console.warn('Thumbnail load failed for', photo.photoId, error);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -1906,10 +1941,15 @@ function updateVideoCard(card, video) {
     frame.textContent = 'Video is deleted';
   } else if (!video.previewFileId && !frame.querySelector('img')) {
     frame.textContent = video.status === 'missing' ? 'Missing on the phone' : (video.status === 'ready' ? 'Uploaded' : 'Preview waiting');
-  } else if (video.previewFileId && !frame.querySelector('img') && !frame.dataset.loading) {
-    frame.dataset.loading = '1';
+  } else if (video.previewFileId && !frame.querySelector('img') && !frame.dataset.queued) {
+    frame.dataset.queued = '1';
     frame.textContent = 'Loading preview…';
-    auth.currentUser.getIdToken().then(token => loadVideoPreview(frame, video, currentDeviceId, videosEpoch, token));
+    const run = async () => {
+      const token = await auth.currentUser.getIdToken();
+      await loadVideoPreview(frame, video, currentDeviceId, videosEpoch, token);
+    };
+    frame._loadMedia = run;
+    mediaSeen.observe(frame);
   }
 }
 
@@ -1933,7 +1973,7 @@ async function loadVideoPreview(frame, video, deviceId, epoch, token) {
   if (!frame.querySelector('img')) frame.textContent = 'Loading preview…';
   try {
     const preview = await fetch(`${PARTY_PARK_API}/v1/videos/${encodeURIComponent(video.videoId)}/content?which=preview`, {
-      headers: { Authorization: `Bearer ${token}` }, cache: 'no-store'
+      headers: { Authorization: `Bearer ${token}` }
     });
     if (deviceId !== currentDeviceId || epoch !== videosEpoch) return;
     if (!preview.ok) { frame.textContent = 'Preview not ready'; frame.dataset.loading = ''; return; }
