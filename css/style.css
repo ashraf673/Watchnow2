@@ -837,4 +837,14 @@ body {
   font-size: 13px;
 }
 .files-filter-size .files-filter-input { flex: 1; min-width: 80px; }
+.files-filter-range {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 140px;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 600;
+}
 .files-filter-input.hidden, .files-filter-size.hidden { display: none; }

@@ -176,7 +176,13 @@
           <div id="files-filter-size-box" class="files-filter-size hidden">
             <button class="files-filter-chip" type="button" data-size-unit="kb">KB</button>
             <button class="files-filter-chip is-on" type="button" data-size-unit="mb">MB</button>
-            <input id="files-filter-size" class="files-filter-input" type="number" min="0" step="any" inputmode="decimal" placeholder="5 or less" />
+            <label class="files-filter-range">From<input id="files-filter-size-from" class="files-filter-input" type="number" min="0" step="any" inputmode="decimal" placeholder="0" /></label>
+            <label class="files-filter-range">To<input id="files-filter-size-to" class="files-filter-input" type="number" min="0" step="any" inputmode="decimal" placeholder="5" /></label>
+          </div>
+          <button id="files-filter-date-btn" class="files-filter-chip" type="button">Date</button>
+          <div id="files-filter-date-box" class="files-filter-size hidden">
+            <label class="files-filter-range">From<input id="files-filter-date-from" class="files-filter-input" type="date" /></label>
+            <label class="files-filter-range">To<input id="files-filter-date-to" class="files-filter-input" type="date" /></label>
           </div>
           <div class="files-filter-foot">
             <span id="files-filter-count"></span>
