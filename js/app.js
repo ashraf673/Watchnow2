@@ -350,6 +350,36 @@ const DEVICE_LIST_FIELDS = ['name', 'online', 'lastSeen', 'battery', 'networkTyp
 const deviceWatchers = new Map();
 let deviceRenderTimer = 0;
 let deviceIndexTimer = 0;
+let devicesLoading = false;
+
+function deviceCacheKey() {
+  return 'watchnow_device_cache:' + (currentUid || '');
+}
+
+function rememberDevices() {
+  try {
+    const slim = {};
+    Object.entries(latestDevices).forEach(([id, device]) => {
+      if (!device || typeof device.name !== 'string' || !device.name.trim()) return;
+      slim[id] = {};
+      DEVICE_LIST_FIELDS.forEach(field => {
+        if (device[field] != null) slim[id][field] = device[field];
+      });
+    });
+    localStorage.setItem(deviceCacheKey(), JSON.stringify(slim));
+  } catch (error) {}
+}
+
+function showCachedDevices() {
+  try {
+    const cached = JSON.parse(localStorage.getItem(deviceCacheKey()) || '{}');
+    Object.keys(cached).forEach(id => {
+      latestDevices[id] = cached[id];
+      watchDevice(id);
+    });
+    if (Object.keys(latestDevices).length) renderDevices(latestDevices);
+  } catch (error) {}
+}
 
 function detachDeviceWatchers() {
   deviceWatchers.forEach(list => list.forEach(({ ref, handler }) => ref.off('value', handler)));
@@ -365,11 +395,12 @@ function scheduleRenderDevices() {
   deviceRenderTimer = setTimeout(() => {
     deviceRenderTimer = 0;
     renderDevices(latestDevices);
+    rememberDevices();
     if (currentDeviceId && latestDevices[currentDeviceId] && deviceDetailsScreen && !deviceDetailsScreen.classList.contains('hidden')) {
       currentDeviceData = { id: currentDeviceId, ...latestDevices[currentDeviceId] };
       refreshDeviceStatus(currentDeviceData);
     }
-  }, 250);
+  }, 40);
 }
 
 function watchDevice(id) {
@@ -400,41 +431,34 @@ function unwatchDevice(id) {
 
 async function syncDeviceIndex() {
   if (!currentUid || !auth.currentUser) return;
-  const token = await auth.currentUser.getIdToken();
+  const token = await auth.currentUser.getIdToken(false);
   const response = await fetch(`${firebaseConfig.databaseURL}/users/${encodeURIComponent(currentUid)}/devices.json?shallow=true&auth=${encodeURIComponent(token)}`);
   if (!response.ok) throw new Error('Could not list devices');
-  if (deviceWatchers.has('*')) {
-    (deviceWatchers.get('*') || []).forEach(({ ref, handler }) => ref.off('value', handler));
-    deviceWatchers.delete('*');
-  }
   const keys = await response.json();
   const ids = keys && typeof keys === 'object' ? Object.keys(keys) : [];
   ids.forEach(watchDevice);
   [...deviceWatchers.keys()].forEach(id => {
-    if (id !== '*' && !ids.includes(id)) unwatchDevice(id);
+    if (!ids.includes(id)) unwatchDevice(id);
   });
+  devicesLoading = false;
   scheduleRenderDevices();
 }
 
 function loadDevices() {
   if (!currentUid) return;
   if (deviceIndexTimer) clearInterval(deviceIndexTimer);
+  devicesLoading = true;
+  showCachedDevices();
+  if (!Object.keys(latestDevices).length && emptyState) {
+    emptyState.style.display = 'block';
+    const title = emptyState.querySelector('p');
+    const note = emptyState.querySelector('small');
+    if (title) title.textContent = 'Loading devices…';
+    if (note) note.textContent = 'The phone list loads first. Photos are not downloaded for this screen.';
+  }
   syncDeviceIndex().catch(error => {
-    console.warn('Lightweight device list failed', error);
-    if (deviceWatchers.has('*')) return;
-    const ref = database.ref(`users/${currentUid}/devices`);
-    const handler = snapshot => {
-      const devices = snapshot.val() || {};
-      latestDevices = {};
-      Object.keys(devices).forEach(id => {
-        const value = devices[id] || {};
-        latestDevices[id] = {};
-        DEVICE_LIST_FIELDS.forEach(field => { latestDevices[id][field] = value[field]; });
-      });
-      scheduleRenderDevices();
-    };
-    ref.on('value', handler);
-    deviceWatchers.set('*', [{ ref, handler }]);
+    console.warn('Device index failed', error);
+    devicesLoading = false;
   });
   deviceIndexTimer = setInterval(() => {
     syncDeviceIndex().catch(() => {});
@@ -476,6 +500,9 @@ function renderDevices(devices) {
     if (hiddenDevices.length > 0 && emptyTitle && emptyNote) {
       emptyTitle.textContent = 'No devices on the home screen';
       emptyNote.textContent = 'Hidden devices are turned off. Turn on Show hidden devices in Settings.';
+    } else if (devicesLoading && emptyTitle && emptyNote) {
+      emptyTitle.textContent = 'Loading devices…';
+      emptyNote.textContent = 'The phone list loads first. Photos are not downloaded for this screen.';
     } else if (emptyTitle && emptyNote) {
       emptyTitle.textContent = 'No devices found';
       emptyNote.textContent = 'Install Partypark on another phone and activate with your code';
