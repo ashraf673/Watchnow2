@@ -141,6 +141,23 @@ body {
 .app-header h2 {
   font-size: 18px;
   font-weight: 600;
+  min-width: 0;
+}
+
+.app-header .btn {
+  width: auto;
+  flex: none;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+.app-header > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .btn-icon {

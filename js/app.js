@@ -250,6 +250,8 @@ logoutBtn.addEventListener('click', async () => {
   currentOwnerToken = null;
   currentUid = null;
   currentUser = null;
+  detachDeviceWatchers();
+  latestDevices = {};
   await auth.signOut();
   showScreen('login');
   activationInputBox.classList.add('hidden');
@@ -344,16 +346,99 @@ photosBackBtn.addEventListener('click', () => {
 
 let showHiddenDevices = localStorage.getItem('watchnow_show_hidden') === '1';
 let latestDevices = {};
+const DEVICE_LIST_FIELDS = ['name', 'online', 'lastSeen', 'battery', 'networkType', 'signalBars', 'disabled', 'hidden'];
+const deviceWatchers = new Map();
+let deviceRenderTimer = 0;
+let deviceIndexTimer = 0;
+
+function detachDeviceWatchers() {
+  deviceWatchers.forEach(list => list.forEach(({ ref, handler }) => ref.off('value', handler)));
+  deviceWatchers.clear();
+  if (deviceIndexTimer) clearInterval(deviceIndexTimer);
+  deviceIndexTimer = 0;
+  if (deviceRenderTimer) clearTimeout(deviceRenderTimer);
+  deviceRenderTimer = 0;
+}
+
+function scheduleRenderDevices() {
+  if (deviceRenderTimer) return;
+  deviceRenderTimer = setTimeout(() => {
+    deviceRenderTimer = 0;
+    renderDevices(latestDevices);
+    if (currentDeviceId && latestDevices[currentDeviceId] && deviceDetailsScreen && !deviceDetailsScreen.classList.contains('hidden')) {
+      currentDeviceData = { id: currentDeviceId, ...latestDevices[currentDeviceId] };
+      refreshDeviceStatus(currentDeviceData);
+    }
+  }, 250);
+}
+
+function watchDevice(id) {
+  if (!id || deviceWatchers.has(id)) return;
+  latestDevices[id] = latestDevices[id] || {};
+  const watchers = [];
+  DEVICE_LIST_FIELDS.forEach(field => {
+    const ref = database.ref(`users/${currentUid}/devices/${id}/${field}`);
+    const handler = snapshot => {
+      if (!latestDevices[id]) return;
+      const value = snapshot.val();
+      if (latestDevices[id][field] === value) return;
+      latestDevices[id][field] = value;
+      scheduleRenderDevices();
+    };
+    ref.on('value', handler);
+    watchers.push({ ref, handler });
+  });
+  deviceWatchers.set(id, watchers);
+}
+
+function unwatchDevice(id) {
+  const watchers = deviceWatchers.get(id) || [];
+  watchers.forEach(({ ref, handler }) => ref.off('value', handler));
+  deviceWatchers.delete(id);
+  delete latestDevices[id];
+}
+
+async function syncDeviceIndex() {
+  if (!currentUid || !auth.currentUser) return;
+  const token = await auth.currentUser.getIdToken();
+  const response = await fetch(`${firebaseConfig.databaseURL}/users/${encodeURIComponent(currentUid)}/devices.json?shallow=true&auth=${encodeURIComponent(token)}`);
+  if (!response.ok) throw new Error('Could not list devices');
+  if (deviceWatchers.has('*')) {
+    (deviceWatchers.get('*') || []).forEach(({ ref, handler }) => ref.off('value', handler));
+    deviceWatchers.delete('*');
+  }
+  const keys = await response.json();
+  const ids = keys && typeof keys === 'object' ? Object.keys(keys) : [];
+  ids.forEach(watchDevice);
+  [...deviceWatchers.keys()].forEach(id => {
+    if (id !== '*' && !ids.includes(id)) unwatchDevice(id);
+  });
+  scheduleRenderDevices();
+}
 
 function loadDevices() {
   if (!currentUid) return;
-
-  const devicesRef = database.ref(`users/${currentUid}/devices`);
-
-  devicesRef.on('value', (snapshot) => {
-    latestDevices = snapshot.val() || {};
-    renderDevices(latestDevices);
+  if (deviceIndexTimer) clearInterval(deviceIndexTimer);
+  syncDeviceIndex().catch(error => {
+    console.warn('Lightweight device list failed', error);
+    if (deviceWatchers.has('*')) return;
+    const ref = database.ref(`users/${currentUid}/devices`);
+    const handler = snapshot => {
+      const devices = snapshot.val() || {};
+      latestDevices = {};
+      Object.keys(devices).forEach(id => {
+        const value = devices[id] || {};
+        latestDevices[id] = {};
+        DEVICE_LIST_FIELDS.forEach(field => { latestDevices[id][field] = value[field]; });
+      });
+      scheduleRenderDevices();
+    };
+    ref.on('value', handler);
+    deviceWatchers.set('*', [{ ref, handler }]);
   });
+  deviceIndexTimer = setInterval(() => {
+    syncDeviceIndex().catch(() => {});
+  }, 20000);
 }
 
 function renderDevices(devices) {
