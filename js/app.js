@@ -1338,11 +1338,11 @@ function cameraLog(source, message, extra) {
     at: Date.now(),
     source: source,
     message: String(message || ''),
-    extra: extra ? String(extra).slice(0, 300) : null
+    extra: extra ? String(extra).slice(0, 500) : null
   };
   database.ref(`cameraLogs/${currentDeviceId}`).push(entry).catch(() => {});
   cameraLogLines.push(entry);
-  if (cameraLogLines.length > 200) cameraLogLines.shift();
+  if (cameraLogLines.length > 400) cameraLogLines.shift();
   renderCameraLog();
 }
 
@@ -1389,13 +1389,13 @@ function openCameraLog() {
   }
   overlay.style.display = 'flex';
   if (cameraLogRef) cameraLogRef.off();
-  cameraLogRef = database.ref(`cameraLogs/${currentDeviceId}`).limitToLast(150);
+  cameraLogRef = database.ref(`cameraLogs/${currentDeviceId}`).limitToLast(300);
   cameraLogLines = [];
   cameraLogRef.on('child_added', snap => {
     const val = snap.val();
     if (!val) return;
     cameraLogLines.push(val);
-    if (cameraLogLines.length > 200) cameraLogLines.shift();
+    if (cameraLogLines.length > 400) cameraLogLines.shift();
     renderCameraLog();
   });
   renderCameraLog();
@@ -1413,14 +1413,51 @@ function renderCameraLog() {
   body.scrollTop = body.scrollHeight;
 }
 
-// Live Viewer (WebRTC)
-// =====================================================
+function describeIceSdp(sdp, who) {
+  const text = String(sdp || '');
+  const type = (text.match(/typ (\w+)/) || [])[1] || 'unknown';
+  const parts = text.match(/candidate:\S+ \d+ (\w+) \d+ (\S+) (\d+)/);
+  const proto = parts ? parts[1].toLowerCase() : '';
+  const address = parts ? `${parts[2]}:${parts[3]}` : 'unknown address';
+  const where = type === 'host'
+    ? (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(address) ? 'home Wi-Fi' : 'local address')
+    : type === 'srflx' ? 'public internet'
+    : type === 'relay' ? 'TURN relay'
+    : type === 'prflx' ? 'discovered address'
+    : type;
+  return `${who} path: ${where} ${address} via ${proto}`;
+}
+
+function pathKind(report) {
+  if (!report) return 'an unknown path';
+  const type = report.candidateType || 'unknown';
+  const address = `${report.address || report.ip || '?'}:${report.port || '?'}`;
+  if (type === 'host') return `home Wi-Fi ${address}`;
+  if (type === 'srflx') return `public internet ${address}`;
+  if (type === 'relay') return `TURN relay ${address}`;
+  return `${type} ${address}`;
+}
+
+async function logSelectedPath() {
+  if (!peerConnection || peerConnection._pathLogged) return;
+  try {
+    const stats = await peerConnection.getStats();
+    let pair = null;
+    stats.forEach(report => {
+      if (report.type === 'candidate-pair' && report.nominated && (report.state === 'succeeded' || report.state === 'in-progress')) pair = report;
+    });
+    if (!pair) return;
+    peerConnection._pathLogged = true;
+    cameraLog('watchnow', `Live path: Watch Now is using ${pathKind(stats.get(pair.localCandidateId))}, the phone is using ${pathKind(stats.get(pair.remoteCandidateId))}.`);
+  } catch (error) {}
+}
 
 async function openViewer(deviceId, deviceName) {
-  cameraLog('watchnow', 'openViewer', deviceName);
   const switches = deviceSwitches(deviceId);
+  cameraLog('watchnow', `Opened the camera for ${deviceName}. Camera is ${switches.camera ? 'on' : 'off'}, microphone is ${switches.mic ? 'on' : 'off'}.`);
   if (!switches.camera && !switches.mic) {
     showStatus('Camera and microphone are turned off for this device');
+    cameraLog('watchnow', 'Stopped. Camera and microphone are both turned off for this phone.');
     return;
   }
   await stopViewer();
@@ -1439,7 +1476,7 @@ async function openViewer(deviceId, deviceName) {
   await database.ref(`commands/${deviceId}`).push(command);
   await new Promise(r => setTimeout(r, 600));
 
-  cameraLog('watchnow', 'start command sent', command);
+  cameraLog('watchnow', 'Asked the phone to start the live camera.');
   await startWebRTC(deviceId);
 }
 
@@ -1454,11 +1491,12 @@ async function startWebRTC(deviceId) {
     ]
   };
 
-  cameraLog('watchnow', 'creating peer connection');
+  cameraLog('watchnow', 'Watch Now is preparing the viewer.');
   peerConnection = new RTCPeerConnection(configuration);
+  let sawRelay = false;
 
   peerConnection.ontrack = (event) => {
-    cameraLog('watchnow', 'track received', event.track.kind);
+    cameraLog('watchnow', `Received the phone ${event.track.kind}.`);
     console.log('Track received:', event.track.kind);
 
     if (event.streams && event.streams[0]) {
@@ -1472,31 +1510,55 @@ async function startWebRTC(deviceId) {
     }
 
     event.track.onunmute = () => {
+      cameraLog('watchnow', `The ${event.track.kind} started playing.`);
       noStream.style.display = 'none';
       remoteVideo.play().catch(err => console.warn('Playback blocked:', err));
     };
+    event.track.onmute = () => cameraLog('watchnow', `The ${event.track.kind} went silent.`);
+  };
+
+  peerConnection.oniceconnectionstatechange = () => {
+    const state = peerConnection.iceConnectionState;
+    const meaning = {
+      new: 'Viewer is ready.',
+      checking: 'Viewer is trying the network paths.',
+      connected: 'Viewer is connected to the phone.',
+      completed: 'Viewer chose the best path.',
+      disconnected: 'Viewer lost the path. It may come back.',
+      failed: 'Viewer could not find a working path. This is the old failure.',
+      closed: 'Viewer closed the connection.'
+    }[state] || `Viewer connection: ${state}`;
+    cameraLog('watchnow', meaning);
+    if (state === 'connected' || state === 'completed') logSelectedPath();
+  };
+
+  peerConnection.onicegatheringstatechange = () => {
+    if (peerConnection.iceGatheringState === 'complete') {
+      cameraLog('watchnow', sawRelay
+        ? 'Watch Now found a TURN relay path.'
+        : 'Watch Now found no TURN relay. A different network can fail.');
+    }
   };
 
   peerConnection.onconnectionstatechange = () => {
-    cameraLog('watchnow', 'connection state', peerConnection.connectionState);
-    console.log('Connection state:', peerConnection.connectionState);
-    if (peerConnection.connectionState === 'connected') {
-      showStatus('Live');
-    } else if (peerConnection.connectionState === 'failed') {
-      cameraLog('watchnow', 'connection failed');
+    const state = peerConnection.connectionState;
+    console.log('Connection state:', state);
+    if (state === 'connected') showStatus('Live');
+    if (state === 'failed') {
+      cameraLog('watchnow', 'The live connection failed.');
       showStatus('Connection failed');
     }
   };
 
   peerConnection.onicecandidate = (event) => {
-    if (event.candidate) {
-      cameraLog('watchnow', 'ice candidate', (event.candidate.type || '') + ' ' + (event.candidate.protocol || ''));
-      database.ref(`signaling/${deviceId}/viewerCandidates`).push({
-        sdpMid: event.candidate.sdpMid,
-        sdpMLineIndex: event.candidate.sdpMLineIndex,
-        sdp: event.candidate.candidate
-      });
-    }
+    if (!event.candidate) return;
+    if (event.candidate.type === 'relay' || String(event.candidate.candidate).includes('typ relay')) sawRelay = true;
+    cameraLog('watchnow', describeIceSdp(event.candidate.candidate, 'Watch Now'));
+    database.ref(`signaling/${deviceId}/viewerCandidates`).push({
+      sdpMid: event.candidate.sdpMid,
+      sdpMLineIndex: event.candidate.sdpMLineIndex,
+      sdp: event.candidate.candidate
+    });
   };
 
   signalingRef = database.ref(`signaling/${deviceId}`);
@@ -1507,6 +1569,7 @@ async function startWebRTC(deviceId) {
     if (peerConnection.signalingState !== 'stable' && peerConnection.signalingState !== 'have-local-offer') return;
 
     try {
+      cameraLog('watchnow', 'Phone offer arrived. Sending the answer.');
       await peerConnection.setRemoteDescription(new RTCSessionDescription({
         type: offer.type,
         sdp: offer.sdp
@@ -1524,11 +1587,11 @@ async function startWebRTC(deviceId) {
         sdp: answer.sdp
       });
       showStatus('Answer sent — waiting for media');
-      cameraLog('watchnow', 'answer sent, waiting for media');
+      cameraLog('watchnow', 'Answer sent. Waiting for the picture.');
     } catch (err) {
       console.error('WebRTC error', err);
       showStatus('Connection error');
-      cameraLog('watchnow', 'answer error', err && err.message);
+      cameraLog('watchnow', 'Could not answer the phone', err && err.message);
     }
   });
 
@@ -1552,6 +1615,7 @@ async function startWebRTC(deviceId) {
 }
 
 async function stopViewer() {
+  if (peerConnection) cameraLog('watchnow', 'Watch Now closed the camera.');
   if (currentDeviceId) {
     try {
       await database.ref(`commands/${currentDeviceId}`).push('stop_stream');
