@@ -38,7 +38,7 @@
       <header class="app-header">
         <h2>Watchnow</h2>
         <div>
-          <button id="settings-btn" class="btn-icon" title="Settings">⚙️</button>
+          <button id="settings-btn" class="btn-icon" type="button" title="Settings" onclick="var screens=document.querySelectorAll('.screen');for(var i=0;i<screens.length;i++)screens[i].classList.add('hidden');document.getElementById('settings-screen').classList.remove('hidden')">⚙️</button>
         </div>
       </header>
 
@@ -315,6 +315,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-database-compat.js"></script>
 
   <script src="js/firebase-config.js"></script>
-  <script src="js/app.js?v=20261230-fastlist"></script>
+  <script src="js/app.js?v=20261230-devicelist"></script>
 </body>
 </html>

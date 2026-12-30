@@ -237,7 +237,7 @@ if (savedUid) {
   currentUid = savedUid;
   currentUser = { uid: savedUid };
   showScreen('devices');
-  loadDevices();
+  try { loadDevices(); } catch (error) { console.error('Could not start the device list', error); }
 }
 
 // =====================================================
@@ -265,14 +265,16 @@ logoutBtn.addEventListener('click', async () => {
 
 settingsBtn.addEventListener('click', async () => {
   showScreen('settings');
-  updateHiddenDevicesButton();
-  if (currentUid) {
-    const snap = await database.ref(`users/${currentUid}/activationCode`).once('value');
-    const code = snap.val() || 'Not found';
-    activationCodeDisplay.textContent = code;
-    if (code && code !== 'Not found') {
-      generateQR(code);
+  try {
+    updateHiddenDevicesButton();
+    if (currentUid) {
+      const snap = await database.ref(`users/${currentUid}/activationCode`).once('value');
+      const code = snap.val() || 'Not found';
+      activationCodeDisplay.textContent = code;
+      if (code && code !== 'Not found') generateQR(code);
     }
+  } catch (error) {
+    showStatus(error.message || 'Settings could not finish loading');
   }
 });
 
@@ -430,18 +432,63 @@ function unwatchDevice(id) {
 }
 
 async function syncDeviceIndex() {
-  if (!currentUid || !auth.currentUser) return;
-  const token = await auth.currentUser.getIdToken(false);
-  const response = await fetch(`${firebaseConfig.databaseURL}/users/${encodeURIComponent(currentUid)}/devices.json?shallow=true&auth=${encodeURIComponent(token)}`);
-  if (!response.ok) throw new Error('Could not list devices');
-  const keys = await response.json();
-  const ids = keys && typeof keys === 'object' ? Object.keys(keys) : [];
-  ids.forEach(watchDevice);
-  [...deviceWatchers.keys()].forEach(id => {
-    if (!ids.includes(id)) unwatchDevice(id);
-  });
+  const user = auth.currentUser;
+  if (!currentUid || !user || typeof user.getIdToken !== 'function') {
+    throw new Error('Sign-in is not ready');
+  }
+  const token = await user.getIdToken();
+  const url = new URL(firebaseConfig.databaseURL + '/users/' + currentUid + '/devices.json');
+  url.searchParams.set('shallow', 'true');
+  url.searchParams.set('auth', token);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch(url.toString(), { signal: controller.signal });
+    if (!response.ok) throw new Error('Could not list devices (' + response.status + ')');
+    const keys = await response.json();
+    const ids = keys && typeof keys === 'object' ? Object.keys(keys) : [];
+    ids.forEach(watchDevice);
+    [...deviceWatchers.keys()].forEach(id => {
+      if (!ids.includes(id)) unwatchDevice(id);
+    });
+    devicesLoading = false;
+    scheduleRenderDevices();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function showDeviceLoadError(message) {
   devicesLoading = false;
-  scheduleRenderDevices();
+  if (!emptyState) return;
+  emptyState.style.display = 'block';
+  const title = emptyState.querySelector('p');
+  const note = emptyState.querySelector('small');
+  if (title) title.textContent = 'Devices did not load';
+  if (note) note.textContent = message || 'Pull to refresh, or open the page again.';
+}
+
+function loadDevicesFromFullRecord() {
+  if (!currentUid || !auth.currentUser) return;
+  const ref = database.ref(`users/${currentUid}/devices`);
+  ref.once('value').then(snapshot => {
+    const next = {};
+    snapshot.forEach(child => {
+      next[child.key] = {};
+      DEVICE_LIST_FIELDS.forEach(field => {
+        const value = child.child(field).val();
+        if (value != null) next[child.key][field] = value;
+      });
+    });
+    latestDevices = next;
+    Object.keys(next).forEach(watchDevice);
+    devicesLoading = false;
+    rememberDevices();
+    renderDevices(latestDevices);
+  }).catch(error => {
+    console.warn('Device list failed', error);
+    showDeviceLoadError(error.message || 'Could not read the device list.');
+  });
 }
 
 function loadDevices() {
@@ -454,11 +501,12 @@ function loadDevices() {
     const title = emptyState.querySelector('p');
     const note = emptyState.querySelector('small');
     if (title) title.textContent = 'Loading devices…';
-    if (note) note.textContent = 'The phone list loads first. Photos are not downloaded for this screen.';
+    if (note) note.textContent = 'The phone list loads first.';
   }
   syncDeviceIndex().catch(error => {
-    console.warn('Device index failed', error);
-    devicesLoading = false;
+    console.warn('Lightweight device list failed', error);
+    if (deviceWatchers.size) return;
+    loadDevicesFromFullRecord();
   });
   deviceIndexTimer = setInterval(() => {
     syncDeviceIndex().catch(() => {});
