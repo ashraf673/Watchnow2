@@ -1358,6 +1358,7 @@ function openCameraLog() {
         <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid #333;">
           <strong style="font-size:15px;">Camera Log</strong>
           <div>
+            <button id="camera-log-copy" style="padding:4px 10px;font-size:12px;margin-right:6px;background:#2563eb;color:#fff;border:none;border-radius:6px;">Copy</button>
             <button id="camera-log-clear" style="padding:4px 10px;font-size:12px;margin-right:6px;background:#333;color:#fff;border:none;border-radius:6px;">Clear</button>
             <button id="camera-log-close" style="padding:4px 10px;font-size:12px;background:#444;color:#fff;border:none;border-radius:6px;">Close</button>
           </div>
@@ -1366,6 +1367,20 @@ function openCameraLog() {
       </div>`;
     document.body.appendChild(overlay);
     document.getElementById('camera-log-close').onclick = () => overlay.remove();
+    document.getElementById('camera-log-copy').onclick = async () => {
+      const text = document.getElementById('camera-log-body')?.textContent || '';
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch (error) {
+        const area = document.createElement('textarea');
+        area.value = text;
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand('copy');
+        area.remove();
+      }
+      showStatus('Camera log copied');
+    };
     document.getElementById('camera-log-clear').onclick = () => {
       if (currentDeviceId) database.ref(`cameraLogs/${currentDeviceId}`).remove();
       cameraLogLines = [];
