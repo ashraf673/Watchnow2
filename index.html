@@ -243,9 +243,12 @@
           <button id="remote-go-btn" class="btn" type="button">Take picture</button>
         </div>
         <div id="remote-result" class="hidden">
-          <div class="source-tabs" id="remote-result-tabs">
-            <button type="button" data-remote-kind="photo" class="is-on">Photos</button>
-            <button type="button" data-remote-kind="video">Videos</button>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div class="source-tabs" id="remote-result-tabs" style="margin-bottom:0;">
+              <button type="button" data-remote-kind="photo" class="is-on">Photos</button>
+              <button type="button" data-remote-kind="video">Videos</button>
+            </div>
+            <button id="remote-view-toggle-btn" class="btn-icon" type="button" title="Switch to list view" aria-label="Switch to list view">☷</button>
           </div>
           <div class="remote-tools">
             <button id="remote-select-btn" class="btn btn-secondary" type="button">Select</button>
@@ -382,6 +385,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-database-compat.js"></script>
 
   <script src="js/firebase-config.js"></script>
-  <script src="js/app.js?v=20270101-remotelog"></script>
+  <script src="js/app.js?v=20270101-remoteview"></script>
 </body>
 </html>

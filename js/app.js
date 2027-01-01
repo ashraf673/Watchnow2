@@ -2929,6 +2929,7 @@ let remoteKind = 'photo';
 let remoteSelectMode = false;
 let remoteSelected = new Set();
 let remoteItems = [];
+let remoteViewMode = 'grid';
 
 document.getElementById('open-remote-btn').addEventListener('click', () => {
   showScreen('remote');
@@ -2998,6 +2999,13 @@ document.getElementById('remote-clear-btn').addEventListener('click', () => {
 });
 document.getElementById('remote-refresh-btn').addEventListener('click', () => {
   loadRemoteResults().catch(error => showStatus(error.message));
+});
+document.getElementById('remote-view-toggle-btn').addEventListener('click', () => {
+  remoteViewMode = remoteViewMode === 'grid' ? 'list' : 'grid';
+  const button = document.getElementById('remote-view-toggle-btn');
+  button.title = remoteViewMode === 'grid' ? 'Switch to list view' : 'Switch to grid view';
+  button.textContent = remoteViewMode === 'grid' ? '☷' : '▣';
+  document.getElementById('remote-grid').classList.toggle('list-view', remoteViewMode === 'list');
 });
 document.getElementById('remote-log-btn').addEventListener('click', () => openRemoteCameraLog());
 document.getElementById('remote-header-log-btn').addEventListener('click', () => openRemoteCameraLog());
@@ -3131,6 +3139,16 @@ async function loadRemoteResults() {
   renderRemoteResults();
 }
 
+function remoteQuality(item) {
+  const location = String(item.location || '');
+  if (/data saver/i.test(location)) return 'Data saver';
+  if (/normal/i.test(location)) return 'Normal';
+  const width = Number(item.width || 0);
+  const height = Number(item.height || 0);
+  if (width && height) return Math.max(width, height) <= 700 ? `Data saver · ${width}×${height}` : `Normal · ${width}×${height}`;
+  return 'Not recorded';
+}
+
 function renderRemoteResults() {
   const grid = document.getElementById('remote-grid');
   const visible = remoteItems.filter(item => item.kind === remoteKind);
@@ -3138,6 +3156,7 @@ function renderRemoteResults() {
   const deleteBtn = document.getElementById('remote-delete-btn');
   selectBtn.textContent = remoteSelectMode ? 'Done' : 'Select';
   deleteBtn.classList.toggle('hidden', remoteSelected.size === 0);
+  grid.classList.toggle('list-view', remoteViewMode === 'list');
   grid.innerHTML = '';
   if (!visible.length) {
     grid.innerHTML = `<p style="color:#94a3b8;">No remote ${remoteKind === 'photo' ? 'photos' : 'videos'} yet.</p>`;
@@ -3145,23 +3164,37 @@ function renderRemoteResults() {
   }
   visible.forEach(item => {
     const card = document.createElement('article');
-    card.className = 'video-card';
+    card.className = 'video-card remote-card';
     card.style.outline = remoteSelected.has(item.id) ? '2px solid #60a5fa' : 'none';
-    const title = document.createElement('div');
-    title.style.cssText = 'padding:8px;font-size:13px;word-break:break-all;';
-    title.textContent = item.fileName || (item.kind === 'photo' ? 'Photo' : 'Video');
+    const frame = document.createElement('div');
+    frame.className = 'video-preview';
+    const copy = document.createElement('div');
+    copy.className = 'video-copy';
+    const name = document.createElement('span');
+    name.className = 'video-name';
+    name.textContent = item.fileName || (item.kind === 'photo' ? 'Photo' : 'Video');
+    const when = item.capturedAt ? new Date(Number(item.capturedAt)).toLocaleString() : 'Time unavailable';
+    const size = Number(item.byteSize || 0) > 0 ? formatSize(Number(item.byteSize)) : 'Size unavailable';
+    copy.append(name);
+    ['Tag: Remote', `Taken: ${when}`, `Size: ${size}`, `Quality: ${remoteQuality(item)}`].forEach(text => {
+      const line = document.createElement('span');
+      line.className = 'remote-detail';
+      line.textContent = text;
+      copy.append(line);
+    });
+    card.append(frame, copy);
     if (item.kind === 'photo') {
       const img = document.createElement('img');
-      img.alt = title.textContent;
-      img.style.cssText = 'width:100%;aspect-ratio:1;object-fit:cover;background:#111;';
-      card.append(img, title);
+      img.alt = name.textContent;
+      frame.appendChild(img);
       auth.currentUser.getIdToken().then(token => fetch(`${PARTY_PARK_API}/v1/photos/${encodeURIComponent(item.id)}/content?variant=thumbnail`, {
         headers: { Authorization: `Bearer ${token}` }
       })).then(response => response.ok ? response.blob() : null).then(blob => {
         if (blob) img.src = URL.createObjectURL(blob);
       }).catch(() => {});
     } else {
-      card.append(title);
+      frame.innerHTML = '<span class="remote-play">▶</span>';
+      enqueueRemoteFrame(frame, item);
     }
     card.addEventListener('click', () => {
       if (remoteSelectMode) {
@@ -3170,10 +3203,78 @@ function renderRemoteResults() {
         renderRemoteResults();
         return;
       }
-      if (item.kind === 'video') openUploadedVideo(item).catch(error => showStatus(error.message));
+      if (item.kind === 'video') openUploadedVideo({ ...item, videoId: item.id }).catch(error => showStatus(error.message));
     });
     grid.appendChild(card);
   });
+}
+
+const remoteFrameQueue = [];
+let remoteFrameBusy = false;
+
+function enqueueRemoteFrame(frame, item) {
+  remoteFrameQueue.push({ frame, item });
+  drainRemoteFrames();
+}
+
+async function drainRemoteFrames() {
+  if (remoteFrameBusy) return;
+  remoteFrameBusy = true;
+  while (remoteFrameQueue.length) {
+    const job = remoteFrameQueue.shift();
+    if (!job.frame.isConnected) continue;
+    await loadRemoteVideoFrame(job.frame, job.item);
+  }
+  remoteFrameBusy = false;
+}
+
+async function loadRemoteVideoFrame(frame, item) {
+  try {
+    const token = await auth.currentUser.getIdToken();
+    if (item.previewFileId) {
+      const preview = await fetch(`${PARTY_PARK_API}/v1/videos/${encodeURIComponent(item.id)}/content?which=preview`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (preview.ok && frame.isConnected) {
+        const img = document.createElement('img');
+        img.alt = '';
+        img.src = URL.createObjectURL(await preview.blob());
+        frame.replaceChildren(img);
+        return;
+      }
+    }
+    const url = await preparePlayUrl({ videoId: item.id });
+    if (!frame.isConnected) return;
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    await new Promise((resolve, reject) => {
+      video.onloadeddata = () => resolve();
+      video.onerror = () => reject(new Error('no frame'));
+      video.src = url;
+    });
+    if (video.duration > 0.2) {
+      video.currentTime = Math.min(0.2, video.duration / 2);
+      await new Promise(resolve => {
+        video.onseeked = () => resolve();
+        setTimeout(resolve, 1200);
+      });
+    }
+    if (!frame.isConnected || !video.videoWidth) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext('2d').drawImage(video, 0, 0);
+    const img = document.createElement('img');
+    img.alt = '';
+    img.src = canvas.toDataURL('image/jpeg', 0.72);
+    frame.replaceChildren(img);
+    video.removeAttribute('src');
+    video.load();
+  } catch (error) {
+    if (frame.isConnected && !frame.querySelector('img')) frame.innerHTML = '<span class="remote-play">▶</span>';
+  }
 }
 
 async function deleteRemoteSelected() {

@@ -404,6 +404,40 @@ body {
   background: var(--danger);
 }
 
+#remote-grid .remote-detail { display: none; }
+#remote-grid .remote-play {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(255,255,255,.2);
+  color: #fff;
+  font-size: 18px;
+}
+#remote-grid.list-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#remote-grid.list-view .remote-card {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  align-items: center;
+}
+#remote-grid.list-view .video-preview,
+#remote-grid.list-view .video-preview img,
+#remote-grid.list-view .video-card img {
+  width: 112px;
+  height: 84px;
+}
+#remote-grid.list-view .remote-detail {
+  display: block;
+  font-size: 12px;
+  color: #cbd5e1;
+  padding: 1px 8px;
+}
+#remote-grid.list-view .video-name { white-space: normal; }
 .remote-tools {
   display: flex;
   flex-wrap: wrap;
