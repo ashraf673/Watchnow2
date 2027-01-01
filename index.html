@@ -216,6 +216,7 @@
         </div>
         <div id="remote-control">
           <p id="remote-status" style="color:#94a3b8;font-size:13px;">Choose photo or video.</p>
+          <pre id="remote-log-preview" style="margin:8px 0 0;max-height:120px;overflow:auto;padding:8px;border-radius:8px;background:#0f172a;color:#e2e8f0;font-size:11px;line-height:1.4;white-space:pre-wrap;">No remote camera events yet.</pre>
           <label style="display:block;margin:12px 0 6px;">Mode</label>
           <select id="remote-mode" style="width:100%;padding:10px;border-radius:8px;background:#1e293b;color:#fff;border:1px solid #334155;">
             <option value="photo">Photo</option>
@@ -234,11 +235,11 @@
                 <option value="minute">Minute</option>
               </select>
             </div>
-            <label style="display:flex;align-items:center;gap:8px;margin:14px 0;">
-              <input id="remote-saver" type="checkbox"> Data saver
-            </label>
-            <p style="color:#94a3b8;font-size:12px;margin:0 0 12px;">Data saver records a small video. Off uses the same size as live streaming.</p>
           </div>
+          <label style="display:flex;align-items:center;gap:8px;margin:14px 0 4px;">
+            <input id="remote-saver" type="checkbox"> Data saver
+          </label>
+          <p style="color:#94a3b8;font-size:12px;margin:0 0 12px;">Data saver sends a smaller photo or video. Off uses the normal size.</p>
           <button id="remote-go-btn" class="btn" type="button">Take picture</button>
         </div>
         <div id="remote-result" class="hidden">
@@ -381,6 +382,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-database-compat.js"></script>
 
   <script src="js/firebase-config.js"></script>
-  <script src="js/app.js?v=20270101-remoteplace"></script>
+  <script src="js/app.js?v=20270101-remotelog"></script>
 </body>
 </html>

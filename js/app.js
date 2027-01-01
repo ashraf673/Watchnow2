@@ -2934,10 +2934,13 @@ document.getElementById('open-remote-btn').addEventListener('click', () => {
   showScreen('remote');
   showRemoteTab('control');
   watchRemoteStatus();
+  watchRemoteCameraLog();
 });
 document.getElementById('remote-back-btn').addEventListener('click', () => {
   if (remoteStatusRef) remoteStatusRef.off();
   remoteStatusRef = null;
+  if (remoteCameraLogRef) remoteCameraLogRef.off();
+  remoteCameraLogRef = null;
   showScreen('details');
 });
 document.getElementById('remote-tabs').addEventListener('click', event => {
@@ -2955,8 +2958,11 @@ document.getElementById('remote-go-btn').addEventListener('click', () => {
   const facing = document.querySelector('input[name="remote-facing"]:checked')?.value || 'back';
   const mode = document.getElementById('remote-mode').value;
   if (mode === 'photo') {
-    sendCommand(`remote:photo:${facing}`);
-    document.getElementById('remote-status').textContent = 'Asking the phone to take a picture…';
+    const saver = document.getElementById('remote-saver').checked ? 'saver' : 'normal';
+    sendCommand(`remote:photo:${facing}:${saver}`);
+    document.getElementById('remote-status').textContent = saver === 'saver'
+      ? 'Asking the phone for a small picture…'
+      : 'Asking the phone to take a picture…';
     return;
   }
   const amount = Math.max(1, Number(document.getElementById('remote-length').value) || 1);
@@ -2993,8 +2999,94 @@ document.getElementById('remote-clear-btn').addEventListener('click', () => {
 document.getElementById('remote-refresh-btn').addEventListener('click', () => {
   loadRemoteResults().catch(error => showStatus(error.message));
 });
-document.getElementById('remote-log-btn').addEventListener('click', () => openDeviceLog('remote'));
-document.getElementById('remote-header-log-btn').addEventListener('click', () => openDeviceLog('remote'));
+document.getElementById('remote-log-btn').addEventListener('click', () => openRemoteCameraLog());
+document.getElementById('remote-header-log-btn').addEventListener('click', () => openRemoteCameraLog());
+
+let remoteCameraLogRef = null;
+let remoteCameraLogLines = [];
+
+function watchRemoteCameraLog() {
+  if (!currentDeviceId) return;
+  if (remoteCameraLogRef) remoteCameraLogRef.off();
+  remoteCameraLogLines = [];
+  remoteCameraLogRef = database.ref(`remoteCameraLogs/${currentDeviceId}`).limitToLast(200);
+  remoteCameraLogRef.on('child_added', snapshot => {
+    const value = snapshot.val();
+    if (!value) return;
+    remoteCameraLogLines.push(value);
+    if (remoteCameraLogLines.length > 300) remoteCameraLogLines.shift();
+    renderRemoteCameraLog();
+  });
+  renderRemoteCameraLog();
+}
+
+function remoteCameraLogText() {
+  const lines = remoteCameraLogLines.slice().sort((a, b) => (a.at || 0) - (b.at || 0));
+  if (!lines.length) return 'No remote camera events yet. Take a photo or video.';
+  return lines.map(entry => {
+    const time = new Date(entry.at || Date.now()).toLocaleTimeString();
+    return `[${time}] ${entry.message || ''}`;
+  }).join('\n');
+}
+
+function renderRemoteCameraLog() {
+  const text = remoteCameraLogText();
+  const preview = document.getElementById('remote-log-preview');
+  if (preview) {
+    preview.textContent = text;
+    preview.scrollTop = preview.scrollHeight;
+  }
+  const body = document.getElementById('remote-log-body');
+  if (body) {
+    body.textContent = text;
+    body.scrollTop = body.scrollHeight;
+  }
+}
+
+function openRemoteCameraLog() {
+  if (!currentDeviceId) return showStatus('Select a device first');
+  if (!remoteCameraLogRef) watchRemoteCameraLog();
+  let overlay = document.getElementById('remote-log-overlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'remote-log-overlay';
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:10000;display:flex;align-items:center;justify-content:center;padding:12px;';
+    overlay.innerHTML = `
+      <div style="background:#111;color:#eee;border-radius:12px;max-width:520px;width:100%;max-height:80vh;display:flex;flex-direction:column;overflow:hidden;">
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid #333;">
+          <strong style="font-size:15px;">Remote camera log</strong>
+          <div>
+            <button id="remote-log-copy" style="padding:4px 10px;font-size:12px;margin-right:6px;background:#2563eb;color:#fff;border:none;border-radius:6px;">Copy</button>
+            <button id="remote-log-clear" style="padding:4px 10px;font-size:12px;margin-right:6px;background:#333;color:#fff;border:none;border-radius:6px;">Clear</button>
+            <button id="remote-log-close" style="padding:4px 10px;font-size:12px;background:#444;color:#fff;border:none;border-radius:6px;">Close</button>
+          </div>
+        </div>
+        <div id="remote-log-body" style="flex:1;overflow:auto;padding:10px 14px;font-family:monospace;font-size:12px;line-height:1.45;white-space:pre-wrap;"></div>
+      </div>`;
+    document.body.appendChild(overlay);
+    document.getElementById('remote-log-close').onclick = () => { overlay.style.display = 'none'; };
+    document.getElementById('remote-log-copy').onclick = async () => {
+      const text = remoteCameraLogText();
+      try { await navigator.clipboard.writeText(text); }
+      catch (error) {
+        const area = document.createElement('textarea');
+        area.value = text;
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand('copy');
+        area.remove();
+      }
+      showStatus('Remote camera log copied');
+    };
+    document.getElementById('remote-log-clear').onclick = () => {
+      if (currentDeviceId) database.ref(`remoteCameraLogs/${currentDeviceId}`).remove();
+      remoteCameraLogLines = [];
+      renderRemoteCameraLog();
+    };
+  }
+  overlay.style.display = 'flex';
+  renderRemoteCameraLog();
+}
 
 function showRemoteTab(tab) {
   document.querySelectorAll('#remote-tabs button').forEach(button => button.classList.toggle('is-on', button.dataset.remoteTab === tab));
