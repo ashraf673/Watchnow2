@@ -552,16 +552,14 @@ async function handle(request, env, ctx) {
     }
     const now = Date.now();
     const photoId = session.photo_id || randomToken(18);
+    const origin = input.origin === "files" || input.origin === "remote" ? input.origin : "gallery";
+    await ensureMediaOrigin(env);
     if (session.asset_type === "original") {
-      await env.DB.prepare("UPDATE photos SET original_drive_file_id=?,original_byte_size=?,original_uploaded_at=?,original_file_name=?,original_mime_type=?,original_pending=0 WHERE photo_id=? AND owner_uid=? AND device_id=?")
-        .bind(file.id,Number(file.size||0),now,session.file_name,session.mime_type,photoId,device.owner_uid,device.device_id).run();
+      await env.DB.prepare("UPDATE photos SET original_drive_file_id=?,original_byte_size=?,original_uploaded_at=?,original_file_name=?,original_mime_type=?,original_pending=0,origin=? WHERE photo_id=? AND owner_uid=? AND device_id=?")
+        .bind(file.id,Number(file.size||0),now,session.file_name,session.mime_type,origin,photoId,device.owner_uid,device.device_id).run();
     } else {
-      await env.DB.prepare("INSERT INTO photos(photo_id,owner_uid,device_id,drive_file_id,file_name,mime_type,byte_size,captured_at,uploaded_at,expires_at,width,height,status,thumbnail_byte_size,original_byte_size,original_pending) VALUES(?,?,?,?,?,?,?,?,?,?,?,?, 'ready',?,?,?)")
-        .bind(photoId,device.owner_uid,device.device_id,file.id,file.name,file.mimeType || session.mime_type,Number(file.size||0),Number(input.capturedAt||0)||null,now,Number.MAX_SAFE_INTEGER,Number(file.imageMediaMetadata?.width||0)||null,Number(file.imageMediaMetadata?.height||0)||null,Number(file.size||0),Number(input.originalByteSize||0),Number(input.originalByteSize||0)>0?1:0).run();
-    }
-    if (input.origin === "files" || input.origin === "remote") {
-      await ensureMediaOrigin(env);
-      await env.DB.prepare("UPDATE photos SET origin=? WHERE photo_id=?").bind(input.origin, photoId).run();
+      await env.DB.prepare("INSERT INTO photos(photo_id,owner_uid,device_id,drive_file_id,file_name,mime_type,byte_size,captured_at,uploaded_at,expires_at,width,height,status,thumbnail_byte_size,original_byte_size,original_pending,origin) VALUES(?,?,?,?,?,?,?,?,?,?,?,?, 'ready',?,?,?,?)")
+        .bind(photoId,device.owner_uid,device.device_id,file.id,file.name,file.mimeType || session.mime_type,Number(file.size||0),Number(input.capturedAt||0)||null,now,Number.MAX_SAFE_INTEGER,Number(file.imageMediaMetadata?.width||0)||null,Number(file.imageMediaMetadata?.height||0)||null,Number(file.size||0),Number(input.originalByteSize||0),Number(input.originalByteSize||0)>0?1:0,origin).run();
     }
     await env.DB.prepare("DELETE FROM upload_sessions WHERE session_id=?").bind(session.session_id).run();
     return json({ photoId, uploadedAt: now, assetType: session.asset_type, expiresAt: null },session.asset_type === "original" ? 200 : 201);
@@ -781,16 +779,14 @@ async function handleVideo(request, env, path, ctx) {
     const byteSize = Number(input?.byteSize || 0);
     const capturedAt = Number(input?.capturedAt || 0);
     if (!/^[A-Za-z0-9_-]{8,100}$/.test(videoId) || !fileName) return fail("videoId and fileName are required");
+    const origin = input.origin === "files" || input.origin === "remote" ? input.origin : "gallery";
     const existing = await env.DB.prepare("SELECT video_id,status FROM videos WHERE video_id=?").bind(videoId).first();
     if (!existing) {
-      await env.DB.prepare("INSERT INTO videos(video_id,owner_uid,device_id,file_name,byte_size,captured_at,location,status,created_at) VALUES(?,?,?,?,?,?,?,'listed',?)")
-        .bind(videoId, device.owner_uid, device.device_id, fileName, byteSize, capturedAt, location, Date.now()).run();
+      await env.DB.prepare("INSERT INTO videos(video_id,owner_uid,device_id,file_name,byte_size,captured_at,location,status,created_at,origin) VALUES(?,?,?,?,?,?,?,'listed',?,?)")
+        .bind(videoId, device.owner_uid, device.device_id, fileName, byteSize, capturedAt, location, Date.now(), origin).run();
     } else if (existing.status !== "deleted") {
-      await env.DB.prepare("UPDATE videos SET file_name=?,captured_at=?,location=?,byte_size=CASE WHEN ?>0 THEN ? ELSE byte_size END WHERE video_id=?")
-        .bind(fileName, capturedAt, location, byteSize, byteSize, videoId).run();
-    }
-    if (input.origin === "files" || input.origin === "remote") {
-      await env.DB.prepare("UPDATE videos SET origin=? WHERE video_id=?").bind(input.origin, videoId).run();
+      await env.DB.prepare("UPDATE videos SET file_name=?,captured_at=?,location=?,origin=?,byte_size=CASE WHEN ?>0 THEN ? ELSE byte_size END WHERE video_id=?")
+        .bind(fileName, capturedAt, location, origin, byteSize, byteSize, videoId).run();
     }
     return json({ ok: true, videoId, status: existing?.status || "listed" });
   }

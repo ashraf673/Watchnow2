@@ -404,6 +404,20 @@ body {
   background: var(--danger);
 }
 
+.remote-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 12px;
+}
+.remote-tools .btn {
+  width: auto;
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  font-size: 12px;
+  border-radius: 8px;
+  min-height: 0;
+}
 .source-tabs { display: flex; gap: 8px; margin-bottom: 14px; }
 .source-tabs button {
   border: 1px solid var(--border);

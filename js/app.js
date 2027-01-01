@@ -887,6 +887,13 @@ function updateCloudSelectionControls() {
   });
 }
 
+function mediaPlace(item) {
+  const name = String(item && (item.fileName || item.file_name) || '');
+  if ((item && item.origin) === 'remote' || name.startsWith('remote-')) return 'remote';
+  if ((item && item.origin) === 'files') return 'files';
+  return 'gallery';
+}
+
 function toggleCloudPhotoSelection(photoId) {
   if (selectedCloudPhotoIds.has(photoId)) selectedCloudPhotoIds.delete(photoId);
   else selectedCloudPhotoIds.add(photoId);
@@ -1093,7 +1100,7 @@ async function loadCloudBackups() {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `Cloud API error (${response.status})`);
-    const photos = (Array.isArray(data.photos) ? data.photos : []).filter(photo => (photo.origin === 'files' || photo.origin === 'remote' ? photo.origin : 'gallery') === photoSource);
+    const photos = (Array.isArray(data.photos) ? data.photos : []).filter(photo => mediaPlace(photo) === photoSource);
     const readyCount = photos.filter(photo => photo.status !== 'missing').length;
     const missingCount = photos.length - readyCount;
     if (!photos.length) {
@@ -2035,7 +2042,7 @@ async function loadVideos() {
     const data = await response.json().catch(() => ({}));
     if (deviceId !== currentDeviceId || epoch !== videosEpoch) return;
     if (!response.ok) throw new Error(data.error || `Cloud API error (${response.status})`);
-    const videos = (Array.isArray(data.videos) ? data.videos : []).filter(video => (video.origin === 'files' || video.origin === 'remote' ? video.origin : 'gallery') === videoSource);
+    const videos = (Array.isArray(data.videos) ? data.videos : []).filter(video => mediaPlace(video) === videoSource);
     videosStatus.textContent = videos.length
       ? `${videos.length} ${videoSource === 'files' ? 'file video(s).' : 'video(s) recorded after install.'}`
       : (videoSource === 'files' ? 'No videos from files yet.' : 'No new videos yet.');
@@ -3025,8 +3032,8 @@ async function loadRemoteResults() {
   const videosData = await videosResponse.json().catch(() => ({}));
   if (!photosResponse.ok) throw new Error(photosData.error || 'Could not load remote photos');
   if (!videosResponse.ok) throw new Error(videosData.error || 'Could not load remote videos');
-  const photos = (photosData.photos || []).filter(item => item.origin === 'remote').map(item => ({ ...item, kind: 'photo', id: item.photoId }));
-  const videos = (videosData.videos || []).filter(item => item.origin === 'remote' && item.status === 'ready').map(item => ({ ...item, kind: 'video', id: item.videoId }));
+  const photos = (photosData.photos || []).filter(item => mediaPlace(item) === 'remote').map(item => ({ ...item, kind: 'photo', id: item.photoId }));
+  const videos = (videosData.videos || []).filter(item => mediaPlace(item) === 'remote' && item.status === 'ready').map(item => ({ ...item, kind: 'video', id: item.videoId }));
   remoteItems = photos.concat(videos);
   status.textContent = '';
   renderRemoteResults();
@@ -3109,12 +3116,25 @@ async function clearRemoteResults() {
   const label = remoteKind === 'photo' ? 'remote photos' : 'remote videos';
   if (!confirm(`Delete all ${label}?`)) return;
   const token = await auth.currentUser.getIdToken();
+  const headers = { Authorization: `Bearer ${token}` };
   const path = remoteKind === 'photo' ? 'photos' : 'videos';
-  const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/${path}?origin=remote`, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` }
+  const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/${path}`, { headers, cache: 'no-store' });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || 'Could not load them');
+  const rows = remoteKind === 'photo' ? (data.photos || []) : (data.videos || []);
+  const ids = rows.filter(item => mediaPlace(item) === 'remote').map(item => remoteKind === 'photo' ? item.photoId : item.videoId).filter(Boolean);
+  if (!ids.length) {
+    await loadRemoteResults();
+    return;
+  }
+  const endpoint = remoteKind === 'photo' ? 'photos' : 'videos';
+  const body = remoteKind === 'photo' ? { deviceId: currentDeviceId, photoIds: ids } : { deviceId: currentDeviceId, videoIds: ids };
+  const deleted = await fetch(`${PARTY_PARK_API}/v1/${endpoint}/bulk-delete`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
   });
-  if (!response.ok && response.status !== 207) throw new Error('Could not clear them');
+  if (!deleted.ok && deleted.status !== 207) throw new Error('Could not clear them');
   remoteSelected.clear();
   await loadRemoteResults();
 }
