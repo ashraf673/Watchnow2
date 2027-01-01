@@ -715,9 +715,71 @@ function watchnowBlocked() {
 document.getElementById('camera-log-btn').addEventListener('click', openCameraLog);
 
 document.getElementById('open-camera-btn').addEventListener('click', () => {
-  if (watchnowBlocked()) return;
-  if (currentDeviceId) openViewer(currentDeviceId, currentDeviceData?.name || 'Device');
+  if (watchnowBlocked() || !currentDeviceId) return;
+  if (!currentUid) {
+    openViewer(currentDeviceId, currentDeviceData?.name || 'Device');
+    return;
+  }
+  openLiveStreamIfIdle().catch(error => showStatus(error.message || 'Could not open live stream'));
 });
+
+function remoteRecordingActive(data) {
+  if (!data || data.state !== 'recording') return false;
+  const started = Number(data.startedAt || data.at || 0);
+  const planned = Number(data.plannedSeconds || 0);
+  if (!started) return false;
+  const ends = started + (planned > 0 ? planned * 1000 : 10 * 60 * 1000);
+  return Date.now() < ends + 30000;
+}
+
+function formatRecorded(seconds) {
+  const total = Math.max(0, Math.round(seconds));
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  if (minutes <= 0) return `${rest} sec`;
+  return rest ? `${minutes} min ${rest} sec` : `${minutes} min`;
+}
+
+async function openLiveStreamIfIdle() {
+  const snap = await database.ref(`users/${currentUid}/devices/${currentDeviceId}/remoteCamera`).once('value');
+  const data = snap.val() || {};
+  if (!remoteRecordingActive(data)) {
+    openViewer(currentDeviceId, currentDeviceData?.name || 'Device');
+    return;
+  }
+  const started = Number(data.startedAt || data.at || Date.now());
+  const elapsed = formatRecorded((Date.now() - started) / 1000);
+  const planned = Number(data.plannedSeconds || 0);
+  const length = planned ? ` of ${formatRecorded(planned)}` : '';
+  let overlay = document.getElementById('recording-gate');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'recording-gate';
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px;';
+    overlay.innerHTML = `
+      <div style="background:#111;color:#eee;border-radius:14px;max-width:360px;width:100%;padding:16px;">
+        <strong style="display:block;font-size:16px;margin-bottom:8px;">Video is being recorded</strong>
+        <p id="recording-gate-text" style="margin:0 0 14px;color:#cbd5e1;font-size:14px;line-height:1.45;"></p>
+        <div style="display:flex;gap:8px;">
+          <button id="recording-continue" type="button" style="flex:1;padding:10px 8px;border:0;border-radius:8px;background:#334155;color:#fff;font-weight:600;">Continue recording</button>
+          <button id="recording-stop" type="button" style="flex:1;padding:10px 8px;border:0;border-radius:8px;background:#dc2626;color:#fff;font-weight:600;">Stop recording</button>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+  }
+  document.getElementById('recording-gate-text').textContent =
+    `About ${elapsed}${length} has been recorded. Live stream will not open while this recording is using the camera.`;
+  overlay.style.display = 'flex';
+  document.getElementById('recording-continue').onclick = () => {
+    overlay.style.display = 'none';
+    showStatus('Recording will continue. Live stream was not opened.');
+  };
+  document.getElementById('recording-stop').onclick = async () => {
+    overlay.style.display = 'none';
+    const sent = await sendCommand('remote:stop');
+    if (sent) showStatus('Stopping the recording. The video recorded so far will be sent.');
+  };
+}
 
 document.getElementById('open-location-btn').addEventListener('click', () => {
   if (watchnowBlocked()) return;
