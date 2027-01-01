@@ -404,6 +404,7 @@ body {
   background: var(--danger);
 }
 
+#remote-grid .remote-card { cursor: pointer; }
 #remote-grid .remote-detail { display: none; }
 #remote-grid .remote-play {
   width: 42px;

@@ -3004,7 +3004,8 @@ document.getElementById('remote-view-toggle-btn').addEventListener('click', () =
   remoteViewMode = remoteViewMode === 'grid' ? 'list' : 'grid';
   const button = document.getElementById('remote-view-toggle-btn');
   button.title = remoteViewMode === 'grid' ? 'Switch to list view' : 'Switch to grid view';
-  button.textContent = remoteViewMode === 'grid' ? '☷' : '▣';
+  button.setAttribute('aria-label', button.title);
+  button.textContent = remoteViewMode === 'grid' ? '☷' : '▦';
   document.getElementById('remote-grid').classList.toggle('list-view', remoteViewMode === 'list');
 });
 document.getElementById('remote-log-btn').addEventListener('click', () => openRemoteCameraLog());
@@ -3201,6 +3202,14 @@ function renderRemoteResults() {
         if (remoteSelected.has(item.id)) remoteSelected.delete(item.id);
         else remoteSelected.add(item.id);
         renderRemoteResults();
+        return;
+      }
+      if (item.kind === 'photo') {
+        const photos = visible.filter(row => row.kind === 'photo').map(row => ({ ...row, photoId: row.id }));
+        const index = Math.max(0, photos.findIndex(row => row.photoId === item.id));
+        auth.currentUser.getIdToken()
+          .then(token => openCloudPhotoViewer(index, photos, token))
+          .catch(error => showStatus(error.message || 'Could not open photo'));
         return;
       }
       if (item.kind === 'video') openUploadedVideo({ ...item, videoId: item.id }).catch(error => showStatus(error.message));
