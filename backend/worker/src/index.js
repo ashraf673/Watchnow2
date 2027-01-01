@@ -559,9 +559,9 @@ async function handle(request, env, ctx) {
       await env.DB.prepare("INSERT INTO photos(photo_id,owner_uid,device_id,drive_file_id,file_name,mime_type,byte_size,captured_at,uploaded_at,expires_at,width,height,status,thumbnail_byte_size,original_byte_size,original_pending) VALUES(?,?,?,?,?,?,?,?,?,?,?,?, 'ready',?,?,?)")
         .bind(photoId,device.owner_uid,device.device_id,file.id,file.name,file.mimeType || session.mime_type,Number(file.size||0),Number(input.capturedAt||0)||null,now,Number.MAX_SAFE_INTEGER,Number(file.imageMediaMetadata?.width||0)||null,Number(file.imageMediaMetadata?.height||0)||null,Number(file.size||0),Number(input.originalByteSize||0),Number(input.originalByteSize||0)>0?1:0).run();
     }
-    if (input.origin === "files") {
+    if (input.origin === "files" || input.origin === "remote") {
       await ensureMediaOrigin(env);
-      await env.DB.prepare("UPDATE photos SET origin='files' WHERE photo_id=?").bind(photoId).run();
+      await env.DB.prepare("UPDATE photos SET origin=? WHERE photo_id=?").bind(input.origin, photoId).run();
     }
     await env.DB.prepare("DELETE FROM upload_sessions WHERE session_id=?").bind(session.session_id).run();
     return json({ photoId, uploadedAt: now, assetType: session.asset_type, expiresAt: null },session.asset_type === "original" ? 200 : 201);
@@ -625,7 +625,7 @@ async function handle(request, env, ctx) {
     if (!owned) return fail("Device not found",404);
     await ensureMediaOrigin(env);
     const origin = url.searchParams.get("origin");
-    const scoped = origin === "gallery" || origin === "files";
+    const scoped = origin === "gallery" || origin === "files" || origin === "remote";
 
     const rows = await env.DB.prepare(
       scoped
@@ -789,8 +789,8 @@ async function handleVideo(request, env, path, ctx) {
       await env.DB.prepare("UPDATE videos SET file_name=?,captured_at=?,location=?,byte_size=CASE WHEN ?>0 THEN ? ELSE byte_size END WHERE video_id=?")
         .bind(fileName, capturedAt, location, byteSize, byteSize, videoId).run();
     }
-    if (input.origin === "files") {
-      await env.DB.prepare("UPDATE videos SET origin='files' WHERE video_id=?").bind(videoId).run();
+    if (input.origin === "files" || input.origin === "remote") {
+      await env.DB.prepare("UPDATE videos SET origin=? WHERE video_id=?").bind(input.origin, videoId).run();
     }
     return json({ ok: true, videoId, status: existing?.status || "listed" });
   }
@@ -898,7 +898,7 @@ async function handleVideo(request, env, path, ctx) {
     const uid = await ownerUid(request, env);
     if (!uid) return fail("Owner authentication required", 401);
     const origin = new URL(request.url).searchParams.get("origin");
-    if (origin !== "gallery" && origin !== "files") return fail("Choose gallery or files");
+    if (origin !== "gallery" && origin !== "files" && origin !== "remote") return fail("Choose gallery or files");
     const owned = await env.DB.prepare("SELECT device_id FROM devices WHERE device_id=? AND owner_uid=? AND revoked_at IS NULL").bind(videoList[1], uid).first();
     if (!owned) return fail("Device not found", 404);
     const rows = await env.DB.prepare("SELECT video_id,drive_file_id,preview_drive_file_id FROM videos WHERE owner_uid=? AND device_id=? AND status!='deleted' AND COALESCE(origin,'gallery')=?").bind(uid, videoList[1], origin).all();

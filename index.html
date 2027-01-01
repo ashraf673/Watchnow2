@@ -72,6 +72,7 @@
           <button class="feature-btn" id="open-videos-btn">▶<br>Videos</button>
           <button class="feature-btn" id="open-files-btn">📁<br>File Manager</button>
           <button class="feature-btn" id="open-uploaded-files-btn">📄<br>Uploaded files</button>
+          <button class="feature-btn" id="open-remote-btn">📸<br>Remote camera</button>
         </div>
       </div>
     </div>
@@ -162,6 +163,7 @@
         <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:12px;">
           <p id="files-note" style="color:#94a3b8;font-size:12px;margin:0;">Live files from the phone.</p>
           <button id="files-backup-btn" class="files-action-btn" type="button">Backup this folder</button>
+          <button id="files-folders-btn" class="files-action-btn" type="button">Backed up folders</button>
         </div>
         <div id="files-filter-panel" class="files-filter-panel hidden">
           <div class="files-filter-row">
@@ -189,7 +191,69 @@
             <button id="files-filter-clear" class="files-filter-chip" type="button">Clear</button>
           </div>
         </div>
+        <div id="files-folders-panel" class="card hidden" style="margin-bottom:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <strong id="files-folders-title">Backed up folders</strong>
+            <button id="files-folders-close" class="files-action-btn" type="button">Close</button>
+          </div>
+          <p style="color:#94a3b8;font-size:12px;margin:8px 0;">Delete stops backup for that folder. Files already saved stay on the phone.</p>
+          <div id="files-folders-list"></div>
+        </div>
         <div id="files-list"></div>
+      </div>
+    </div>
+
+    <div id="remote-screen" class="screen hidden">
+      <header class="app-header">
+        <button id="remote-back-btn" class="btn-icon" type="button">←</button>
+        <h2>Remote camera</h2>
+        <div></div>
+      </header>
+      <div class="content">
+        <div class="source-tabs" id="remote-tabs">
+          <button type="button" data-remote-tab="control" class="is-on">Control</button>
+          <button type="button" data-remote-tab="result">Result</button>
+        </div>
+        <div id="remote-control">
+          <p id="remote-status" style="color:#94a3b8;font-size:13px;">Choose photo or video.</p>
+          <label style="display:block;margin:12px 0 6px;">Mode</label>
+          <select id="remote-mode" style="width:100%;padding:10px;border-radius:8px;background:#1e293b;color:#fff;border:1px solid #334155;">
+            <option value="photo">Photo</option>
+            <option value="video">Video</option>
+          </select>
+          <div id="remote-camera-choice" style="display:flex;gap:16px;margin:16px 0;">
+            <label><input type="radio" name="remote-facing" value="back" checked> Back camera</label>
+            <label><input type="radio" name="remote-facing" value="front"> Front camera</label>
+          </div>
+          <div id="remote-video-options" class="hidden">
+            <label style="display:block;margin-bottom:6px;">Video length</label>
+            <div style="display:flex;gap:8px;">
+              <input id="remote-length" type="number" min="1" value="10" style="flex:1;padding:10px;border-radius:8px;background:#1e293b;color:#fff;border:1px solid #334155;">
+              <select id="remote-unit" style="padding:10px;border-radius:8px;background:#1e293b;color:#fff;border:1px solid #334155;">
+                <option value="second">Second</option>
+                <option value="minute">Minute</option>
+              </select>
+            </div>
+            <label style="display:flex;align-items:center;gap:8px;margin:14px 0;">
+              <input id="remote-saver" type="checkbox"> Data saver
+            </label>
+            <p style="color:#94a3b8;font-size:12px;margin:0 0 12px;">Data saver records a small video. Off uses the same size as live streaming.</p>
+          </div>
+          <button id="remote-go-btn" class="btn" type="button">Take picture</button>
+        </div>
+        <div id="remote-result" class="hidden">
+          <div class="source-tabs" id="remote-result-tabs">
+            <button type="button" data-remote-kind="photo" class="is-on">Photos</button>
+            <button type="button" data-remote-kind="video">Videos</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;">
+            <button id="remote-select-btn" class="btn btn-secondary" type="button">Select</button>
+            <button id="remote-delete-btn" class="btn btn-secondary hidden" type="button">Delete</button>
+            <button id="remote-clear-btn" class="btn btn-secondary" type="button">Clear all</button>
+          </div>
+          <p id="remote-result-status" style="color:#94a3b8;font-size:12px;"></p>
+          <div id="remote-grid" class="media-grid"></div>
+        </div>
       </div>
     </div>
 
@@ -315,6 +379,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-database-compat.js"></script>
 
   <script src="js/firebase-config.js"></script>
-  <script src="js/app.js?v=20261230-devicelist"></script>
+  <script src="js/app.js?v=20270101-remote"></script>
 </body>
 </html>

@@ -13,6 +13,7 @@ const settingsScreen = document.getElementById('settings-screen');
 const viewerScreen = document.getElementById('viewer-screen');
 const filesScreen = document.getElementById('files-screen');
 const uploadedFilesScreen = document.getElementById('uploaded-files-screen');
+const remoteScreen = document.getElementById('remote-screen');
 const googleLoginBtn = document.getElementById('google-login-btn');
 const activationLoginBtn = document.getElementById('activation-login-btn');
 const activationInputBox = document.getElementById('activation-input-box');
@@ -314,6 +315,7 @@ function showScreen(name) {
   if (deviceLogScreen) deviceLogScreen.classList.add('hidden');
   if (filesScreen) filesScreen.classList.add('hidden');
   if (uploadedFilesScreen) uploadedFilesScreen.classList.add('hidden');
+  if (remoteScreen) remoteScreen.classList.add('hidden');
   settingsScreen.classList.add('hidden');
   viewerScreen.classList.add('hidden');
 
@@ -325,6 +327,7 @@ function showScreen(name) {
   if (name === 'device-log' && deviceLogScreen) deviceLogScreen.classList.remove('hidden');
   if (name === 'files' && filesScreen) filesScreen.classList.remove('hidden');
   if (name === 'uploaded-files' && uploadedFilesScreen) uploadedFilesScreen.classList.remove('hidden');
+  if (name === 'remote' && remoteScreen) remoteScreen.classList.remove('hidden');
   if (name === 'settings') settingsScreen.classList.remove('hidden');
   if (name === 'viewer') viewerScreen.classList.remove('hidden');
 }
@@ -348,7 +351,7 @@ photosBackBtn.addEventListener('click', () => {
 
 let showHiddenDevices = localStorage.getItem('watchnow_show_hidden') === '1';
 let latestDevices = {};
-const DEVICE_LIST_FIELDS = ['name', 'online', 'lastSeen', 'battery', 'networkType', 'signalBars', 'disabled', 'hidden'];
+const DEVICE_LIST_FIELDS = ['name', 'online', 'lastSeen', 'battery', 'networkType', 'signalBars', 'disabled', 'hidden', 'personalEmail'];
 const deviceWatchers = new Map();
 let deviceRenderTimer = 0;
 let deviceIndexTimer = 0;
@@ -586,6 +589,10 @@ function renderDevices(devices) {
   }
 }
 
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&', '<': '<', '>': '>', '"': '"', "'": '&#39;' }[ch]));
+}
+
 function deviceIsOnline(device) {
   if (device.online === true) return true;
   const lastSeen = Number(device.lastSeen || 0);
@@ -609,9 +616,11 @@ function createDeviceCard(device, isDisabled) {
   const isOnline = deviceIsOnline(device);
   const statusText = isDisabled ? 'Disabled' : (isOnline ? 'Online' : 'Offline');
 
+  const email = device.personalEmail ? `<p style="font-size:12px;color:#94a3b8;margin-top:2px;word-break:break-all;">${escapeHtml(device.personalEmail)}</p>` : '';
   card.innerHTML = `
     <div class="device-info">
-      <h3>${device.name || 'Unknown Device'}</h3>
+      <h3>${escapeHtml(device.name || 'Unknown Device')}</h3>
+      ${email}
       <p>${statusText}</p>
       <p style="font-size:13px; margin-top:4px;">${networkIcon} ${signal} &nbsp; 🔋 ${battery}</p>
     </div>
@@ -1082,7 +1091,7 @@ async function loadCloudBackups() {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `Cloud API error (${response.status})`);
-    const photos = (Array.isArray(data.photos) ? data.photos : []).filter(photo => (photo.origin === 'files' ? 'files' : 'gallery') === photoSource);
+    const photos = (Array.isArray(data.photos) ? data.photos : []).filter(photo => (photo.origin === 'files' || photo.origin === 'remote' ? photo.origin : 'gallery') === photoSource);
     const readyCount = photos.filter(photo => photo.status !== 'missing').length;
     const missingCount = photos.length - readyCount;
     if (!photos.length) {
@@ -1887,7 +1896,7 @@ document.getElementById('camera-off-btn').addEventListener('click', () => {
     } catch(error) { console.error('User deletion failed:',error); showStatus('Could not delete user: '+(error.message||'Unknown error')); }
   }
   manageButton.addEventListener('click',async()=>{
-    [loginScreen,devicesScreen,deviceDetailsScreen,photosScreen,videosScreen,settingsScreen,viewerScreen].forEach(el=>el&&el.classList.add('hidden'));
+    [loginScreen,devicesScreen,deviceDetailsScreen,photosScreen,videosScreen,filesScreen,uploadedFilesScreen,remoteScreen,settingsScreen,viewerScreen].forEach(el=>el&&el.classList.add('hidden'));
     screen.classList.remove('hidden'); await loadManagedUsers();
   });
   document.getElementById('user-data-back-btn').addEventListener('click',()=>showScreen('devices'));
@@ -2024,7 +2033,7 @@ async function loadVideos() {
     const data = await response.json().catch(() => ({}));
     if (deviceId !== currentDeviceId || epoch !== videosEpoch) return;
     if (!response.ok) throw new Error(data.error || `Cloud API error (${response.status})`);
-    const videos = (Array.isArray(data.videos) ? data.videos : []).filter(video => (video.origin === 'files' ? 'files' : 'gallery') === videoSource);
+    const videos = (Array.isArray(data.videos) ? data.videos : []).filter(video => (video.origin === 'files' || video.origin === 'remote' ? video.origin : 'gallery') === videoSource);
     videosStatus.textContent = videos.length
       ? `${videos.length} ${videoSource === 'files' ? 'file video(s).' : 'video(s) recorded after install.'}`
       : (videoSource === 'files' ? 'No videos from files yet.' : 'No new videos yet.');
@@ -2865,6 +2874,243 @@ async function uploadSelectedFiles(paths) {
 document.getElementById('files-backup-btn').addEventListener('click', () => {
   requestFileCommand('watch', filePath);
 });
+
+let backupFoldersRef = null;
+document.getElementById('files-folders-btn').addEventListener('click', () => {
+  const panel = document.getElementById('files-folders-panel');
+  panel.classList.remove('hidden');
+  if (!currentUid || !currentDeviceId) return;
+  requestFileCommand('folders', '.');
+  if (backupFoldersRef) backupFoldersRef.off();
+  backupFoldersRef = database.ref(`users/${currentUid}/devices/${currentDeviceId}/backupFolders`);
+  backupFoldersRef.on('value', snapshot => {
+    const data = snapshot.val() || {};
+    const folders = Array.isArray(data.folders) ? data.folders : [];
+    document.getElementById('files-folders-title').textContent = `Backed up folders (${folders.length})`;
+    const list = document.getElementById('files-folders-list');
+    list.innerHTML = '';
+    if (!folders.length) {
+      list.innerHTML = '<p style="color:#94a3b8;font-size:13px;">No folders are backed up.</p>';
+      return;
+    }
+    folders.forEach(folder => {
+      const path = folder && folder.path ? folder.path : '';
+      if (!path) return;
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:8px;align-items:center;padding:8px 0;border-top:1px solid #334155;';
+      const name = document.createElement('div');
+      name.style.cssText = 'flex:1;word-break:break-all;font-size:13px;';
+      name.textContent = path;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'files-action-btn';
+      remove.textContent = 'Delete';
+      remove.addEventListener('click', () => requestFileCommand('unwatch', path));
+      row.append(name, remove);
+      list.appendChild(row);
+    });
+  });
+});
+document.getElementById('files-folders-close').addEventListener('click', () => {
+  document.getElementById('files-folders-panel').classList.add('hidden');
+});
+
+let remoteStatusRef = null;
+let remoteKind = 'photo';
+let remoteSelectMode = false;
+let remoteSelected = new Set();
+let remoteItems = [];
+
+document.getElementById('open-remote-btn').addEventListener('click', () => {
+  showScreen('remote');
+  showRemoteTab('control');
+  watchRemoteStatus();
+});
+document.getElementById('remote-back-btn').addEventListener('click', () => {
+  if (remoteStatusRef) remoteStatusRef.off();
+  remoteStatusRef = null;
+  showScreen('details');
+});
+document.getElementById('remote-tabs').addEventListener('click', event => {
+  const tab = event.target.closest('[data-remote-tab]');
+  if (!tab) return;
+  showRemoteTab(tab.dataset.remoteTab);
+  if (tab.dataset.remoteTab === 'result') loadRemoteResults().catch(error => showStatus(error.message));
+});
+document.getElementById('remote-mode').addEventListener('change', event => {
+  const video = event.target.value === 'video';
+  document.getElementById('remote-video-options').classList.toggle('hidden', !video);
+  document.getElementById('remote-go-btn').textContent = video ? 'Start recording' : 'Take picture';
+});
+document.getElementById('remote-go-btn').addEventListener('click', () => {
+  const facing = document.querySelector('input[name="remote-facing"]:checked')?.value || 'back';
+  const mode = document.getElementById('remote-mode').value;
+  if (mode === 'photo') {
+    sendCommand(`remote:photo:${facing}`);
+    document.getElementById('remote-status').textContent = 'Asking the phone to take a picture…';
+    return;
+  }
+  const amount = Math.max(1, Number(document.getElementById('remote-length').value) || 1);
+  const unit = document.getElementById('remote-unit').value;
+  let seconds = unit === 'minute' ? amount * 60 : amount;
+  if (seconds > 600) {
+    seconds = 600;
+    showStatus('The longest remote video is 10 minutes.');
+  }
+  const saver = document.getElementById('remote-saver').checked ? 'saver' : 'normal';
+  sendCommand(`remote:video:${facing}:${seconds}:${saver}`);
+  document.getElementById('remote-status').textContent = `Asking the phone to record ${seconds}s…`;
+});
+document.getElementById('remote-result-tabs').addEventListener('click', event => {
+  const tab = event.target.closest('[data-remote-kind]');
+  if (!tab) return;
+  remoteKind = tab.dataset.remoteKind;
+  document.querySelectorAll('#remote-result-tabs button').forEach(button => button.classList.toggle('is-on', button === tab));
+  remoteSelectMode = false;
+  remoteSelected.clear();
+  renderRemoteResults();
+});
+document.getElementById('remote-select-btn').addEventListener('click', () => {
+  remoteSelectMode = !remoteSelectMode;
+  if (!remoteSelectMode) remoteSelected.clear();
+  renderRemoteResults();
+});
+document.getElementById('remote-delete-btn').addEventListener('click', () => {
+  deleteRemoteSelected().catch(error => showStatus(error.message));
+});
+document.getElementById('remote-clear-btn').addEventListener('click', () => {
+  clearRemoteResults().catch(error => showStatus(error.message));
+});
+
+function showRemoteTab(tab) {
+  document.querySelectorAll('#remote-tabs button').forEach(button => button.classList.toggle('is-on', button.dataset.remoteTab === tab));
+  document.getElementById('remote-control').classList.toggle('hidden', tab !== 'control');
+  document.getElementById('remote-result').classList.toggle('hidden', tab !== 'result');
+}
+
+function watchRemoteStatus() {
+  if (!currentUid || !currentDeviceId) return;
+  if (remoteStatusRef) remoteStatusRef.off();
+  remoteStatusRef = database.ref(`users/${currentUid}/devices/${currentDeviceId}/remoteCamera`);
+  remoteStatusRef.on('value', snapshot => {
+    const data = snapshot.val();
+    const status = document.getElementById('remote-status');
+    if (!data || !status) return;
+    status.textContent = data.message || data.state || '';
+    if (data.state === 'saved' && Date.now() - Number(data.at || 0) < 20000) {
+      showRemoteTab('result');
+      loadRemoteResults().catch(error => showStatus(error.message));
+    }
+  });
+}
+
+async function loadRemoteResults() {
+  const status = document.getElementById('remote-result-status');
+  if (!currentDeviceId || !auth.currentUser) return;
+  status.textContent = 'Loading…';
+  const token = await auth.currentUser.getIdToken();
+  const headers = { Authorization: `Bearer ${token}` };
+  const [photosResponse, videosResponse] = await Promise.all([
+    fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/photos`, { headers, cache: 'no-store' }),
+    fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/videos`, { headers, cache: 'no-store' })
+  ]);
+  const photosData = await photosResponse.json().catch(() => ({}));
+  const videosData = await videosResponse.json().catch(() => ({}));
+  if (!photosResponse.ok) throw new Error(photosData.error || 'Could not load remote photos');
+  if (!videosResponse.ok) throw new Error(videosData.error || 'Could not load remote videos');
+  const photos = (photosData.photos || []).filter(item => item.origin === 'remote').map(item => ({ ...item, kind: 'photo', id: item.photoId }));
+  const videos = (videosData.videos || []).filter(item => item.origin === 'remote' && item.status === 'ready').map(item => ({ ...item, kind: 'video', id: item.videoId }));
+  remoteItems = photos.concat(videos);
+  status.textContent = '';
+  renderRemoteResults();
+}
+
+function renderRemoteResults() {
+  const grid = document.getElementById('remote-grid');
+  const visible = remoteItems.filter(item => item.kind === remoteKind);
+  const selectBtn = document.getElementById('remote-select-btn');
+  const deleteBtn = document.getElementById('remote-delete-btn');
+  selectBtn.textContent = remoteSelectMode ? 'Done' : 'Select';
+  deleteBtn.classList.toggle('hidden', remoteSelected.size === 0);
+  grid.innerHTML = '';
+  if (!visible.length) {
+    grid.innerHTML = `<p style="color:#94a3b8;">No remote ${remoteKind === 'photo' ? 'photos' : 'videos'} yet.</p>`;
+    return;
+  }
+  visible.forEach(item => {
+    const card = document.createElement('article');
+    card.className = 'video-card';
+    card.style.outline = remoteSelected.has(item.id) ? '2px solid #60a5fa' : 'none';
+    const title = document.createElement('div');
+    title.style.cssText = 'padding:8px;font-size:13px;word-break:break-all;';
+    title.textContent = item.fileName || (item.kind === 'photo' ? 'Photo' : 'Video');
+    if (item.kind === 'photo') {
+      const img = document.createElement('img');
+      img.alt = title.textContent;
+      img.style.cssText = 'width:100%;aspect-ratio:1;object-fit:cover;background:#111;';
+      card.append(img, title);
+      auth.currentUser.getIdToken().then(token => fetch(`${PARTY_PARK_API}/v1/photos/${encodeURIComponent(item.id)}/content?variant=thumbnail`, {
+        headers: { Authorization: `Bearer ${token}` }
+      })).then(response => response.ok ? response.blob() : null).then(blob => {
+        if (blob) img.src = URL.createObjectURL(blob);
+      }).catch(() => {});
+    } else {
+      card.append(title);
+    }
+    card.addEventListener('click', () => {
+      if (remoteSelectMode) {
+        if (remoteSelected.has(item.id)) remoteSelected.delete(item.id);
+        else remoteSelected.add(item.id);
+        renderRemoteResults();
+        return;
+      }
+      if (item.kind === 'video') openUploadedVideo(item).catch(error => showStatus(error.message));
+    });
+    grid.appendChild(card);
+  });
+}
+
+async function deleteRemoteSelected() {
+  const ids = [...remoteSelected];
+  if (!ids.length || !auth.currentUser) return;
+  if (!confirm(`Delete ${ids.length} selected item(s)?`)) return;
+  const token = await auth.currentUser.getIdToken();
+  const photos = remoteItems.filter(item => item.kind === 'photo' && ids.includes(item.id)).map(item => item.id);
+  const videos = remoteItems.filter(item => item.kind === 'video' && ids.includes(item.id)).map(item => item.id);
+  if (photos.length) {
+    const response = await fetch(`${PARTY_PARK_API}/v1/photos/bulk-delete`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: currentDeviceId, photoIds: photos })
+    });
+    if (!response.ok && response.status !== 207) throw new Error('Could not delete the photos');
+  }
+  if (videos.length) {
+    const response = await fetch(`${PARTY_PARK_API}/v1/videos/bulk-delete`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: currentDeviceId, videoIds: videos })
+    });
+    if (!response.ok && response.status !== 207) throw new Error('Could not delete the videos');
+  }
+  remoteSelected.clear();
+  remoteSelectMode = false;
+  await loadRemoteResults();
+}
+
+async function clearRemoteResults() {
+  const label = remoteKind === 'photo' ? 'remote photos' : 'remote videos';
+  if (!confirm(`Delete all ${label}?`)) return;
+  const token = await auth.currentUser.getIdToken();
+  const path = remoteKind === 'photo' ? 'photos' : 'videos';
+  const response = await fetch(`${PARTY_PARK_API}/v1/devices/${encodeURIComponent(currentDeviceId)}/${path}?origin=remote`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  if (!response.ok && response.status !== 207) throw new Error('Could not clear them');
+  remoteSelected.clear();
+  await loadRemoteResults();
+}
 
 async function loadStoredFiles() {
   const status = document.getElementById('uploaded-files-status');
