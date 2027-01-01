@@ -207,7 +207,7 @@
       <header class="app-header">
         <button id="remote-back-btn" class="btn-icon" type="button">←</button>
         <h2>Remote camera</h2>
-        <div></div>
+        <button id="remote-header-log-btn" class="btn btn-secondary" type="button">Log</button>
       </header>
       <div class="content">
         <div class="source-tabs" id="remote-tabs">
@@ -250,6 +250,8 @@
             <button id="remote-select-btn" class="btn btn-secondary" type="button">Select</button>
             <button id="remote-delete-btn" class="btn btn-secondary hidden" type="button">Delete</button>
             <button id="remote-clear-btn" class="btn btn-secondary" type="button">Clear all</button>
+            <button id="remote-refresh-btn" class="btn btn-secondary" type="button">Refresh</button>
+            <button id="remote-log-btn" class="btn btn-secondary" type="button">Log</button>
           </div>
           <p id="remote-result-status" style="color:#94a3b8;font-size:12px;"></p>
           <div id="remote-grid" class="media-grid"></div>
@@ -379,6 +381,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-database-compat.js"></script>
 
   <script src="js/firebase-config.js"></script>
-  <script src="js/app.js?v=20270101-remote"></script>
+  <script src="js/app.js?v=20270101-remotelogs"></script>
 </body>
 </html>

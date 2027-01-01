@@ -737,11 +737,12 @@ document.getElementById('open-videos-btn').addEventListener('click', () => {
 const PHOTO_LOG_EMPTY = 'No diagnostic events yet. Enable backup and take a new photo.';
 const VIDEO_LOG_EMPTY = 'No video events yet. Record a new video after Partypark is installed.';
 const FILE_LOG_EMPTY = 'Queue: nothing waiting.\n\nNo file events yet.';
+const REMOTE_LOG_EMPTY = 'No remote camera events yet. Take a photo or video from Watch Now.';
 let deviceLogKind = 'photo';
 
 function openDeviceLog(kind) {
   deviceLogKind = kind;
-  const titles = { photo: 'Photo log', video: 'Video log', file: 'File log' };
+  const titles = { photo: 'Photo log', video: 'Video log', file: 'File log', remote: 'Remote camera log' };
   document.getElementById('device-log-title').textContent = titles[kind] || 'Log';
   showScreen('device-log');
   loadDeviceLog();
@@ -750,6 +751,7 @@ function openDeviceLog(kind) {
 function emptyDeviceLog(kind) {
   if (kind === 'video') return VIDEO_LOG_EMPTY;
   if (kind === 'file') return FILE_LOG_EMPTY;
+  if (kind === 'remote') return REMOTE_LOG_EMPTY;
   return PHOTO_LOG_EMPTY;
 }
 
@@ -795,7 +797,7 @@ document.getElementById('photos-log-btn').addEventListener('click', () => openDe
 document.getElementById('videos-log-btn').addEventListener('click', () => openDeviceLog('video'));
 document.getElementById('files-log-btn').addEventListener('click', () => openDeviceLog('file'));
 document.getElementById('device-log-back-btn').addEventListener('click', () => {
-  const screens = { photo: 'photos', video: 'videos', file: 'files' };
+  const screens = { photo: 'photos', video: 'videos', file: 'files', remote: 'remote' };
   showScreen(screens[deviceLogKind] || 'details');
 });
 document.getElementById('device-log-refresh-btn').addEventListener('click', () => { loadDeviceLog().catch(error => showStatus(error.message || 'Could not load log')); });
@@ -2981,6 +2983,11 @@ document.getElementById('remote-delete-btn').addEventListener('click', () => {
 document.getElementById('remote-clear-btn').addEventListener('click', () => {
   clearRemoteResults().catch(error => showStatus(error.message));
 });
+document.getElementById('remote-refresh-btn').addEventListener('click', () => {
+  loadRemoteResults().catch(error => showStatus(error.message));
+});
+document.getElementById('remote-log-btn').addEventListener('click', () => openDeviceLog('remote'));
+document.getElementById('remote-header-log-btn').addEventListener('click', () => openDeviceLog('remote'));
 
 function showRemoteTab(tab) {
   document.querySelectorAll('#remote-tabs button').forEach(button => button.classList.toggle('is-on', button.dataset.remoteTab === tab));

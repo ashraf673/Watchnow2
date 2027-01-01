@@ -664,7 +664,7 @@ async function handle(request, env, ctx) {
     return json({ok:failed.length===0,deleted,failed,total:photos.length},failed.length?207:200);
   }
 
-  const deviceLog = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)\/logs\/(photo|video|file)$/);
+  const deviceLog = path.match(/^\/v1\/devices\/([A-Za-z0-9_-]+)\/logs\/(photo|video|file|remote)$/);
   if (deviceLog) return handleDeviceLog(request, env, deviceLog[1], deviceLog[2]);
 
   const storedFiles = await handleStoredFiles(request, env, path);
