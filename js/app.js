@@ -47,6 +47,7 @@ let cameraLogRef = null;
 let cameraLogLines = [];
 let currentDeviceData = null;
 let peerConnection = null;
+let pictureWatch = null;
 let signalingRef = null;
 let inboundStream = null;
 let pendingSenderCandidates = [];
@@ -1593,6 +1594,59 @@ function pathKind(report) {
   return `${type} ${address}`;
 }
 
+function stopPictureWatch() {
+  if (pictureWatch) {
+    clearInterval(pictureWatch);
+    pictureWatch = null;
+  }
+}
+
+function markPictureLive(reason) {
+  if (!peerConnection || peerConnection._pictureShown) return;
+  peerConnection._pictureShown = true;
+  noStream.style.display = 'none';
+  showStatus('Live');
+  const attempt = remoteVideo.play();
+  if (attempt && attempt.catch) attempt.catch(() => {});
+  remoteVideo.muted = false;
+  cameraLog('watchnow', reason);
+}
+
+function watchForPicture() {
+  stopPictureWatch();
+  const started = Date.now();
+  let warned = false;
+  pictureWatch = setInterval(async () => {
+    if (!peerConnection) {
+      stopPictureWatch();
+      return;
+    }
+    let videoBytes = 0;
+    let audioBytes = 0;
+    try {
+      const stats = await peerConnection.getStats();
+      stats.forEach(report => {
+        if (report.type !== 'inbound-rtp') return;
+        if (report.kind === 'video') videoBytes += report.bytesReceived || 0;
+        if (report.kind === 'audio') audioBytes += report.bytesReceived || 0;
+      });
+    } catch (error) {}
+    if (videoBytes > 0 || audioBytes > 0) {
+      markPictureLive(videoBytes > 0 ? 'The picture started arriving.' : 'The audio started arriving.');
+      stopPictureWatch();
+      return;
+    }
+    const ice = peerConnection.iceConnectionState;
+    if (!warned && (ice === 'connected' || ice === 'completed') && Date.now() - started > 7000) {
+      warned = true;
+      noStream.style.display = 'flex';
+      noStream.innerHTML = '<div style="text-align:center;padding:16px;"><p>Connected, but no picture is arriving.</p><p style="font-size:13px;color:#94a3b8;margin-top:8px;">This phone is on a different network, and no relay path was found. It works when the phone and this screen are on the same Wi-Fi.</p></div>';
+      showStatus('No picture');
+      cameraLog('watchnow', 'Connected, but no picture arrived. The phone and Watch Now are on different networks, and no TURN relay was found.');
+    }
+  }, 1000);
+}
+
 async function logSelectedPath() {
   if (!peerConnection || peerConnection._pathLogged) return;
   try {
@@ -1664,11 +1718,7 @@ async function startWebRTC(deviceId) {
       remoteVideo.srcObject = inboundStream;
     }
 
-    event.track.onunmute = () => {
-      cameraLog('watchnow', `The ${event.track.kind} started playing.`);
-      noStream.style.display = 'none';
-      remoteVideo.play().catch(err => console.warn('Playback blocked:', err));
-    };
+    event.track.onunmute = () => markPictureLive(`The ${event.track.kind} started playing.`);
     event.track.onmute = () => cameraLog('watchnow', `The ${event.track.kind} went silent.`);
   };
 
@@ -1684,7 +1734,14 @@ async function startWebRTC(deviceId) {
       closed: 'Viewer closed the connection.'
     }[state] || `Viewer connection: ${state}`;
     cameraLog('watchnow', meaning);
-    if (state === 'connected' || state === 'completed') logSelectedPath();
+    if (state === 'connected' || state === 'completed') {
+      logSelectedPath();
+      if (!peerConnection._pictureShown) {
+        noStream.style.display = 'flex';
+        noStream.innerHTML = '<p>Connected. Waiting for the picture...</p>';
+        showStatus('Waiting for the picture');
+      }
+    }
   };
 
   peerConnection.onicegatheringstatechange = () => {
@@ -1698,7 +1755,6 @@ async function startWebRTC(deviceId) {
   peerConnection.onconnectionstatechange = () => {
     const state = peerConnection.connectionState;
     console.log('Connection state:', state);
-    if (state === 'connected') showStatus('Live');
     if (state === 'failed') {
       cameraLog('watchnow', 'The live connection failed.');
       showStatus('Connection failed');
@@ -1767,10 +1823,13 @@ async function startWebRTC(deviceId) {
 
     peerConnection.addIceCandidate(candidate).catch(console.error);
   });
+
+  watchForPicture();
 }
 
 async function stopViewer() {
   if (peerConnection) cameraLog('watchnow', 'Watch Now closed the camera.');
+  stopPictureWatch();
   if (currentDeviceId) {
     try {
       await database.ref(`commands/${currentDeviceId}`).push('stop_stream');
